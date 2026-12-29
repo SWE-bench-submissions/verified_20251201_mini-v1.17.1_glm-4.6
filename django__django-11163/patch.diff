@@ -1,0 +1,365 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index d157c291ef..fadac848d0 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -83,7 +83,7 @@ def model_to_dict(instance, fields=None, exclude=None):
+     for f in chain(opts.concrete_fields, opts.private_fields, opts.many_to_many):
+         if not getattr(f, 'editable', False):
+             continue
+-        if fields and f.name not in fields:
++        if fields is not None and f.name not in fields:
+             continue
+         if exclude and f.name in exclude:
+             continue
+@@ -431,7 +431,7 @@ class BaseModelForm(BaseForm):
+         for f in chain(opts.many_to_many, opts.private_fields):
+             if not hasattr(f, 'save_form_data'):
+                 continue
+-            if fields and f.name not in fields:
++            if fields is not None and f.name not in fields:
+                 continue
+             if exclude and f.name in exclude:
+                 continue
+diff --git a/final_integration_test.py b/final_integration_test.py
+new file mode 100644
+index 0000000000..bc1c37a934
+--- /dev/null
++++ b/final_integration_test.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_I18N=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    )
++    django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++from django.db import models
++from django.forms.models import model_to_dict, ModelForm
++
++# Test that forms still work correctly with model_to_dict
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++class TestForm(ModelForm):
++    class Meta:
++        model = TestModel
++        fields = '__all__'
++
++# Create table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Final Integration Test ===\n")
++
++# Create an instance
++instance = TestModel.objects.create(name='Test', value=42)
++
++# Test 1: ModelForm initialization uses model_to_dict internally
++print("Test 1: ModelForm with instance should work")
++form = TestForm(instance=instance)
++print(f"Form initial data: {form.initial}")
++expected = {'id': instance.id, 'name': 'Test', 'value': 42}
++assert form.initial == expected, f"Expected {expected}, got {form.initial}"
++print("PASSED")
++
++# Test 2: Our specific fix
++print("\nTest 2: model_to_dict with empty fields list")
++result = model_to_dict(instance, fields=[])
++print(f"Result: {result}")
++assert result == {}, f"Expected empty dict, got {result}"
++print("PASSED")
++
++# Test 3: Normal model_to_dict usage
++print("\nTest 3: model_to_dict with specific fields")
++result = model_to_dict(instance, fields=['name'])
++print(f"Result: {result}")
++assert result == {'name': 'Test'}, f"Expected {{'name': 'Test'}}, got {result}"
++print("PASSED")
++
++print("\n=== All integration tests passed! ===")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..9a92e86d70
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_I18N=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    )
++    django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create test models similar to what's in the Django tests
++class Writer(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class BetterWriter(Writer):
++    score = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables for our test models
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Writer)
++    schema_editor.create_model(BetterWriter)
++
++print("Testing existing functionality similar to Django test suite...")
++
++# Create instances
++bw = BetterWriter.objects.create(name='Joe Better', score=10)
++
++# Test 1: The Django test case that should still work
++print("\nTest 1: model_to_dict(bw) - should return all fields")
++result = model_to_dict(bw)
++print(f"Result keys: {sorted(result.keys())}")
++expected_keys = ['id', 'name', 'score', 'writer_ptr']
++assert sorted(result.keys()) == expected_keys, f"Expected {expected_keys}, got {sorted(result.keys())}"
++print("PASSED")
++
++# Test 2: The specific case mentioned in the PR
++print("\nTest 2: model_to_dict(bw, fields=[]) - should return empty dict")
++result = model_to_dict(bw, fields=[])
++print(f"Result: {result}")
++assert result == {}, f"Expected empty dict, got {result}"
++print("PASSED")
++
++# Test 3: Verify fields=None still works the same as no fields parameter
++print("\nTest 3: model_to_dict(bw, fields=None) - should return all fields")
++result_with_none = model_to_dict(bw, fields=None)
++result_without_fields = model_to_dict(bw)
++assert result_with_none == result_without_fields, "fields=None should work the same as no fields parameter"
++print("PASSED")
++
++print("\nAll existing functionality tests passed!")
+diff --git a/test_model_to_dict_comprehensive.py b/test_model_to_dict_comprehensive.py
+new file mode 100644
+index 0000000000..25b6ff9460
+--- /dev/null
++++ b/test_model_to_dict_comprehensive.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_I18N=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    description = models.TextField(blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a test instance
++instance = TestModel(
++    name='Test Name',
++    value=42,
++    description='Test Description'
++)
++
++print("=== Comprehensive model_to_dict tests ===\n")
++
++# Test 1: Empty list should return empty dict
++print("Test 1: fields=[] (empty list)")
++result = model_to_dict(instance, fields=[])
++print(f"Result: {result}")
++assert result == {}, f"Expected empty dict, got {result}"
++print("PASSED\n")
++
++# Test 2: None should return all fields
++print("Test 2: fields=None")
++result = model_to_dict(instance, fields=None)
++print(f"Result keys: {list(result.keys())}")
++expected_keys = {'id', 'name', 'value', 'description'}
++assert set(result.keys()) == expected_keys, f"Expected keys {expected_keys}, got {set(result.keys())}"
++print("PASSED\n")
++
++# Test 3: Single field should return just that field
++print("Test 3: fields=['name']")
++result = model_to_dict(instance, fields=['name'])
++print(f"Result: {result}")
++assert result == {'name': 'Test Name'}, f"Expected {{'name': 'Test Name'}}, got {result}"
++print("PASSED\n")
++
++# Test 4: Multiple fields should return just those fields
++print("Test 4: fields=['name', 'value']")
++result = model_to_dict(instance, fields=['name', 'value'])
++print(f"Result: {result}")
++assert result == {'name': 'Test Name', 'value': 42}, f"Expected {{'name': 'Test Name', 'value': 42}}, got {result}"
++print("PASSED\n")
++
++# Test 5: Non-existent field should be ignored
++print("Test 5: fields=['name', 'nonexistent']")
++result = model_to_dict(instance, fields=['name', 'nonexistent'])
++print(f"Result: {result}")
++assert result == {'name': 'Test Name'}, f"Expected {{'name': 'Test Name'}}, got {result}"
++print("PASSED\n")
++
++# Test 6: Test with exclude parameter
++print("Test 6: fields=None, exclude=['description']")
++result = model_to_dict(instance, fields=None, exclude=['description'])
++print(f"Result: {result}")
++expected = {'id': None, 'name': 'Test Name', 'value': 42}
++assert result == expected, f"Expected {expected}, got {result}"
++print("PASSED\n")
++
++# Test 7: Test with both fields and exclude (exclude takes precedence)
++print("Test 7: fields=['name', 'value', 'description'], exclude=['value']")
++result = model_to_dict(instance, fields=['name', 'value', 'description'], exclude=['value'])
++print(f"Result: {result}")
++expected = {'name': 'Test Name', 'description': 'Test Description'}
++assert result == expected, f"Expected {expected}, got {result}"
++print("PASSED\n")
++
++# Test 8: Test with empty fields and exclude
++print("Test 8: fields=[], exclude=['name']")
++result = model_to_dict(instance, fields=[], exclude=['name'])
++print(f"Result: {result}")
++assert result == {}, f"Expected empty dict, got {result}"
++print("PASSED\n")
++
++print("=== All tests passed! ===")
+diff --git a/test_model_to_dict_fix.py b/test_model_to_dict_fix.py
+new file mode 100644
+index 0000000000..c75847be88
+--- /dev/null
++++ b/test_model_to_dict_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_I18N=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    description = models.TextField(blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a test instance
++instance = TestModel(
++    name='Test Name',
++    value=42,
++    description='Test Description'
++)
++
++# Test the fix
++print("Testing model_to_dict with fields=[]:")
++result_empty_fields = model_to_dict(instance, fields=[])
++print(f"Result with fields=[]: {result_empty_fields}")
++print(f"Length of result: {len(result_empty_fields)}")
++print(f"Expected: {{}} (empty dict)")
++
++print("\nTesting model_to_dict with fields=None:")
++result_none_fields = model_to_dict(instance, fields=None)
++print(f"Result with fields=None: {result_none_fields}")
++print(f"Length of result: {len(result_none_fields)}")
++print(f"Expected: all fields (should have 3 fields)")
++
++print("\nTesting model_to_dict with fields=['name']:")
++result_specific_fields = model_to_dict(instance, fields=['name'])
++print(f"Result with fields=['name']: {result_specific_fields}")
++print(f"Length of result: {len(result_specific_fields)}")
++print(f"Expected: {{'name': 'Test Name'}}")
++
++# Verify the fix works
++if len(result_empty_fields) == 0:
++    print("\nSUCCESS: model_to_dict(instance, fields=[]) returns empty dict")
++else:
++    print(f"\nFAILURE: model_to_dict(instance, fields=[]) returned {len(result_empty_fields)} fields instead of 0")
++    sys.exit(1)

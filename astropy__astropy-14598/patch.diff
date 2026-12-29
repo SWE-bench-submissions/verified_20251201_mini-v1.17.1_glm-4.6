@@ -1,0 +1,87 @@
+diff --git a/astropy/io/fits/card.py b/astropy/io/fits/card.py
+index 1b3285ddce..adebc94967 100644
+--- a/astropy/io/fits/card.py
++++ b/astropy/io/fits/card.py
+@@ -768,7 +768,12 @@ class Card(_Verify):
+         if m.group("bool") is not None:
+             value = m.group("bool") == "T"
+         elif m.group("strg") is not None:
+-            value = re.sub("''", "'", m.group("strg"))
++            strg_content = m.group("strg")
++            # Handle null strings correctly - preserve '', don't convert to ''
++            if strg_content == "''":
++                value = "''"
++            else:
++                value = re.sub("'''", "'", strg_content)
+         elif m.group("numr") is not None:
+             #  Check for numbers with leading 0s.
+             numr = self._number_NFSC_RE.match(m.group("numr"))
+@@ -859,7 +864,14 @@ class Card(_Verify):
+                     return kw, vc
+ 
+                 value = m.group("strg") or ""
+-                value = value.rstrip().replace("''", "'")
++                # Handle null strings correctly in CONTINUE cards
++                value = value.rstrip()
++                if value == "''":
++                    pass  # Keep null string
++                elif value.endswith("&") and value.endswith("''&"):
++                    pass  # Keep null string before continuation
++                else:
++                    value = value.replace("'''", "'")
+                 if value and value[-1] == "&":
+                     value = value[:-1]
+                 values.append(value)
+diff --git a/pyproject.toml b/pyproject.toml
+index 243782fdfc..b2688da2a5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/replace_function.py b/replace_function.py
+new file mode 100644
+index 0000000000..d8a887a049
+--- /dev/null
++++ b/replace_function.py
+@@ -0,0 +1,36 @@
++# Read the original file
++with open('./astropy/io/fits/card.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the _parse_value function and replace the problematic part
++new_lines = []
++in_function = False
++in_elif_block = False
++
++for i, line in enumerate(lines):
++    if 'def _parse_value(self):' in line:
++        in_function = True
++    
++    if in_function and 'elif m.group("strg") is not None:' in line:
++        # Replace this elif block
++        new_lines.append(line)
++        new_lines.append('            strg_content = m.group("strg")\n')
++        new_lines.append('            if strg_content == "":\n')
++        new_lines.append('                value = ""\n')
++        new_lines.append('            else:\n')
++        new_lines.append('                value = re.sub("\\'\\''\\'", "\\'", strg_content)\n')
++        # Skip the next line (the original problematic line)
++        in_elif_block = True
++        continue
++    
++    if in_elif_block and line.strip().startswith('value = re.sub'):
++        in_elif_block = False
++        continue
++    
++    new_lines.append(line)
++
++# Write the modified content back
++with open('./astropy/io/fits/card.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Successfully replaced the function")

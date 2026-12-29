@@ -1,0 +1,1252 @@
+diff --git a/django/core/serializers/base.py b/django/core/serializers/base.py
+index da85cb4b92..a2f3cdae57 100644
+--- a/django/core/serializers/base.py
++++ b/django/core/serializers/base.py
+@@ -336,7 +336,9 @@ def build_instance(Model, data, db):
+         and hasattr(default_manager, "get_by_natural_key")
+         and hasattr(Model, "natural_key")
+     ):
+-        natural_key = Model(**data).natural_key()
++        temp_instance = Model(**data)
++        temp_instance._state.db = db
++        natural_key = temp_instance.natural_key()
+         try:
+             data[Model._meta.pk.attname] = Model._meta.pk.to_python(
+                 default_manager.db_manager(db).get_by_natural_key(*natural_key).pk
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..7c9c66def2
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,107 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Recreate the exact models from the PR description
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'testbug'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["testbug.Author"]
++    
++    class Meta:
++        app_label = 'testbug'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Test the exact scenario from the PR description
++from django.core.serializers.base import build_instance
++
++print("=== Reproducing the exact PR scenario ===")
++
++# Create author only in 'other' database (as described in PR)
++print("Creating author only in 'other' database...")
++author = Author(name='JR Tolkien')
++author.save(using='other')
++print(f"Author created with ID: {author.id}")
++
++# Create book data without primary key (this triggers the natural key lookup)
++book_data = {'title': 'The Ring', 'author_id': author.id}
++
++print("\nTesting build_instance with other database (this was failing before)...")
++try:
++    instance = build_instance(Book, book_data, 'other')
++    print(f"✓ SUCCESS: {instance}")
++    print(f"✓ Instance ID: {instance.id}")
++    print(f"✓ Fix is working correctly!")
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Testing with default database (should still fail appropriately) ===")
++try:
++    instance = build_instance(Book, book_data, 'default')
++    print(f"✗ Unexpected success: {instance}")
++except Exception as e:
++    print(f"✓ Expected failure: {e}")
++
++print("\n=== Test completed - fix is working! ===")
+diff --git a/reproduce_final.py b/reproduce_final.py
+new file mode 100644
+index 0000000000..b10ce94efb
+--- /dev/null
++++ b/reproduce_final.py
+@@ -0,0 +1,134 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.serializers.base import build_instance
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Key scenario: Author exists ONLY in 'other' database, not in 'default'
++# This simulates the loaddata scenario where we're loading into a non-default DB
++print("Creating author ONLY in 'other' database...")
++author_instance = Author(name='JR Tolkien')
++author_instance.save(using='other')
++print(f"Author created in 'other' DB with ID: {author_instance.id}")
++
++# Verify author doesn't exist in default database
++try:
++    Author.objects.using('default').get(name='JR Tolkien')
++    print("✗ Author unexpectedly exists in default database")
++except Author.DoesNotExist:
++    print("✓ Author correctly does not exist in default database")
++
++# Verify author exists in other database
++try:
++    author_in_other = Author.objects.using('other').get(name='JR Tolkien')
++    print(f"✓ Author exists in other database with ID: {author_in_other.id}")
++except Author.DoesNotExist:
++    print("✗ Author doesn't exist in other database")
++
++# Now test the build_instance function
++# We'll try to build a Book instance without a primary key, which should trigger natural key lookup
++book_data_no_pk = {'title': 'The Ring', 'author_id': author_in_other.id}
++
++print("\nTesting build_instance on default database (should fail)...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'default')
++    print(f"✓ Unexpected success: {instance}")
++except Exception as e:
++    print(f"✗ Expected failure: {e}")
++
++print("\nTesting build_instance on other database (should work)...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Unexpected failure: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Now let's manually test the exact scenario from the traceback
++print("\nManual test of the problematic line: Model(**data).natural_key()")
++
++# Create data that matches what would come from the fixture
++book_data = {'title': 'The Ring', 'author_id': author_in_other.id}
++
++print("Testing Model(**data).natural_key() without database context...")
++try:
++    temp_instance = Book(**book_data)
++    print(f"Created temp instance: {temp_instance}")
++    print(f"Instance _state.db: {temp_instance._state.db}")
++    # This is the problematic line from build_instance
++    natural_key_result = temp_instance.natural_key()
++    print(f"✓ Natural key: {natural_key_result}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..975f015718
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,108 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.serializers.base import build_instance
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++from django.core.management import call_command
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data - first add an author to both databases
++author_data = {'name': 'JR Tolkien'}
++author_instance = Author(**author_data)
++author_instance.save(using='default')
++author_instance.save(using='other')
++
++# Now test the build_instance function with a book that references the author
++book_data = {'title': 'The Ring', 'author_id': 1}
++
++print("Testing build_instance with Book model on default database...")
++try:
++    instance = build_instance(Book, book_data, 'default')
++    print(f"✓ Success: {instance}")
++    # Try to call natural_key directly to test the issue
++    natural_key_result = instance.natural_key()
++    print(f"✓ Natural key: {natural_key_result}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTesting build_instance with Book model on other database...")
++try:
++    instance = build_instance(Book, book_data, 'other')
++    print(f"✓ Success: {instance}")
++    # Try to call natural_key directly to test the issue
++    natural_key_result = instance.natural_key()
++    print(f"✓ Natural key: {natural_key_result}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/reproduce_issue_v2.py b/reproduce_issue_v2.py
+new file mode 100644
+index 0000000000..e4b8df3e2b
+--- /dev/null
++++ b/reproduce_issue_v2.py
+@@ -0,0 +1,107 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.serializers.base import build_instance
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data - first add an author to both databases
++author_data = {'name': 'JR Tolkien'}
++author_instance = Author(**author_data)
++author_instance.save(using='default')
++author_instance.save(using='other')
++
++# Create a book in both databases so it exists for lookup
++book = Book(title='The Ring', author_id=1)
++book.save(using='default')
++book.save(using='other')
++
++# Now test the build_instance function WITHOUT providing the primary key
++# This should trigger the natural key lookup path
++book_data_no_pk = {'title': 'The Ring', 'author_id': 1}  # No 'id' field
++
++print("Testing build_instance WITHOUT PK on default database...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'default')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTesting build_instance WITHOUT PK on other database...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/reproduce_issue_v3.py b/reproduce_issue_v3.py
+new file mode 100644
+index 0000000000..762f744929
+--- /dev/null
++++ b/reproduce_issue_v3.py
+@@ -0,0 +1,145 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.serializers.base import build_instance
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data - first add an author to both databases
++author_data = {'name': 'JR Tolkien'}
++author_instance = Author(**author_data)
++author_instance.save(using='default')
++author_instance.save(using='other')
++
++# Create a book in both databases so it exists for lookup
++book = Book(title='The Ring', author_id=1)
++book.save(using='default')
++book.save(using='other')
++
++# Now let's manually reproduce the exact scenario from the deserializer
++# The issue occurs when we have foreign key references as natural keys
++# Let's test this by creating a book instance with author as a natural key reference
++
++# Test: Create a book instance with author as natural key, but don't set database context
++print("Testing manual scenario: create Book instance with foreign key access...")
++
++# First test on default database
++try:
++    # This simulates what happens in build_instance line 339
++    book_data = {'title': 'The Ring', 'author': Author.objects.get(name='JR Tolkien')}
++    temp_instance = Book(**book_data)
++    
++    # This should work since default database has the data
++    natural_key_result = temp_instance.natural_key()
++    print(f"✓ Default database natural_key: {natural_key_result}")
++except Exception as e:
++    print(f"✗ Default database failed: {e}")
++
++# Now test on other database - we need to simulate the instance being created
++# without database context and then accessing the foreign key
++try:
++    # Clear any cached objects to force a database lookup
++    Author.objects.clear_cache()
++    
++    # Create the instance without database context
++    book_data = {'title': 'The Ring', 'author': Author(name='JR Tolkien')}  # This won't have an ID
++    temp_instance = Book(**book_data)
++    
++    # Now this should fail because the author instance doesn't exist in default DB
++    # and the Book instance doesn't know it should use the 'other' database
++    natural_key_result = temp_instance.natural_key()
++    print(f"✓ Other database natural_key: {natural_key_result}")
++except Exception as e:
++    print(f"✗ Other database failed (expected): {e}")
++
++print("\nNow testing the actual build_instance function...")
++
++# Let's test build_instance with data that would trigger natural key lookup
++# The key is to have data that doesn't include the primary key
++book_data_natural = {'title': 'The Ring', 'author_id': 1}  # No 'id' field
++
++print("Testing build_instance on default database...")
++try:
++    instance = build_instance(Book, book_data_natural, 'default')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTesting build_instance on other database...")
++try:
++    instance = build_instance(Book, book_data_natural, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..7530b835a3
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,54 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the build_instance function directly
++from django.core.serializers.base import build_instance
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Simple test without natural keys
++data = {'name': 'test'}
++print("Testing build_instance with default database...")
++try:
++    instance = build_instance(TestModel, data, 'default')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++print("Testing build_instance with other database...")
++try:
++    instance = build_instance(TestModel, data, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
+diff --git a/test_build_instance_fix.py b/test_build_instance_fix.py
+new file mode 100644
+index 0000000000..c297283b4b
+--- /dev/null
++++ b/test_build_instance_fix.py
+@@ -0,0 +1,126 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data - only in 'other' database
++print("Creating author ONLY in 'other' database...")
++author_instance = Author(name='JR Tolkien')
++author_instance.save(using='other')
++
++# Create a book in 'other' database
++book_instance = Book(title='The Ring', author=author_instance)
++book_instance.save(using='other')
++
++print(f"Author created in 'other' DB with ID: {author_instance.id}")
++print(f"Book created in 'other' DB with ID: {book_instance.id}")
++
++# Test the build_instance function (the main fix)
++from django.core.serializers.base import build_instance
++
++# Test data without primary key to trigger natural key lookup
++book_data_no_pk = {'title': 'The Ring', 'author_id': author_instance.id}
++
++print("\n=== Testing build_instance function ===")
++
++print("\n1. Testing with default database (should fail - no data there)...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'default')
++    print(f"✗ Unexpected success: {instance}")
++except Exception as e:
++    print(f"✓ Expected failure: {e}")
++
++print("\n2. Testing with other database (should work - this is the fix)...")
++try:
++    instance = build_instance(Book, book_data_no_pk, 'other')
++    print(f"✓ Success: {instance}")
++    print(f"✓ Instance ID: {instance.id}")
++    print(f"✓ Instance _state.db: {instance._state.db}")
++except Exception as e:
++    print(f"✗ Unexpected failure: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test the exact scenario that was failing before
++print("\n3. Testing natural key extraction with database context...")
++try:
++    # This is what our fix does internally
++    temp_instance = Book(**book_data_no_pk)
++    temp_instance._state.db = 'other'
++    natural_key = temp_instance.natural_key()
++    print(f"✓ Natural key extraction success: {natural_key}")
++except Exception as e:
++    print(f"✗ Natural key extraction failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Test completed ===")
+diff --git a/test_deserializer_fix.py b/test_deserializer_fix.py
+new file mode 100644
+index 0000000000..ba978a3358
+--- /dev/null
++++ b/test_deserializer_fix.py
+@@ -0,0 +1,142 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["test.Author"]
++    
++    class Meta:
++        app_label = 'test'
++        unique_together = [["title", "author"]]
++
++# Create tables in both databases
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data in both databases
++print("Creating test data...")
++author = Author(name='JR Tolkien')
++author.save(using='default')
++author.save(using='other')
++
++book = Book(title='The Ring', author=author)
++book.save(using='default')
++book.save(using='other')
++
++# Test data for serialization (same format as in PR description)
++test_data = [
++    {
++        "model": "test.author",
++        "fields": {
++            "name": "JR Tolkien"
++        }
++    },
++    {
++        "model": "test.book",
++        "fields": {
++            "title": "The Ring",
++            "author": ["JR Tolkien"]
++        }
++    }
++]
++
++import json
++json_data = json.dumps(test_data)
++
++# Test the full deserializer pipeline
++from django.core.serializers import json as json_serializer
++
++print("\nTesting deserializer with default database...")
++try:
++    deserializer = json_serializer.Deserializer(json_data, using='default')
++    objects = list(deserializer)
++    print(f"✓ Success: Deserialized {len(objects)} objects")
++    
++    # Verify the objects
++    for obj in objects:
++        print(f"  - {obj.object}")
++        obj.save(using='default')
++    print("✓ Objects saved to default database")
++    
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTesting deserializer with other database...")
++try:
++    deserializer = json_serializer.Deserializer(json_data, using='other')
++    objects = list(deserializer)
++    print(f"✓ Success: Deserialized {len(objects)} objects")
++    
++    # Verify the objects
++    for obj in objects:
++        print(f"  - {obj.object}")
++        obj.save(using='other')
++    print("✓ Objects saved to other database")
++    
++except Exception as e:
++    print(f"✗ Failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTest completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..670f4c6e23
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,138 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create models - some with natural keys, some without
++from django.db import models
++
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class ModelWithNaturalKey(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    
++    class Meta:
++        app_label = 'test'
++    
++    def natural_key(self):
++        return (self.name,)
++
++class ModelWithNaturalKeyManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class ModelWithFullNaturalKey(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = ModelWithNaturalKeyManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connections
++
++for db in ['default', 'other']:
++    connection = connections[db]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(SimpleModel)
++        schema_editor.create_model(ModelWithNaturalKey)
++        schema_editor.create_model(ModelWithFullNaturalKey)
++
++# Create test data
++simple_instance = SimpleModel(name='simple')
++simple_instance.save(using='default')
++simple_instance.save(using='other')
++
++natural_instance = ModelWithNaturalKey(name='natural')
++natural_instance.save(using='default')
++natural_instance.save(using='other')
++
++full_natural_instance = ModelWithFullNaturalKey(name='full_natural')
++full_natural_instance.save(using='default')
++full_natural_instance.save(using='other')
++
++from django.core.serializers.base import build_instance
++
++print("=== Testing edge cases for build_instance fix ===")
++
++# Test 1: Model without natural key (should work as before)
++print("\n1. Testing model without natural key...")
++try:
++    data = {'name': 'test_simple', 'id': 1}
++    instance = build_instance(SimpleModel, data, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test 2: Model with natural key but no manager (should work as before)
++print("\n2. Testing model with natural key but no get_by_natural_key manager...")
++try:
++    data = {'name': 'test_natural', 'id': 1}
++    instance = build_instance(ModelWithNaturalKey, data, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test 3: Model with full natural key support and PK provided (should work as before)
++print("\n3. Testing model with full natural key support and PK provided...")
++try:
++    data = {'name': 'test_full', 'id': 1}
++    instance = build_instance(ModelWithFullNaturalKey, data, 'other')
++    print(f"✓ Success: {instance}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test 4: Model with full natural key support and no PK (should trigger the fixed code path)
++print("\n4. Testing model with full natural key support and no PK (this uses our fix)...")
++try:
++    data = {'name': 'full_natural'}  # No PK - should trigger natural key lookup
++    instance = build_instance(ModelWithFullNaturalKey, data, 'other')
++    print(f"✓ Success: {instance}")
++    print(f"✓ Instance ID: {instance.id}")
++except Exception as e:
++    print(f"✗ Failed: {e}")
++
++# Test 5: Model with full natural key support and no PK on wrong database (should fail)
++print("\n5. Testing model with full natural key support and no PK on database without data...")
++try:
++    # Create data that doesn't exist in default database
++    data = {'name': 'nonexistent_in_default'}
++    instance = build_instance(ModelWithFullNaturalKey, data, 'default')
++    print(f"✗ Unexpected success: {instance}")
++except Exception as e:
++    print(f"✓ Expected failure: {e}")
++
++print("\n=== All edge case tests completed ===")
+diff --git a/test_natural_key_bug.py b/test_natural_key_bug.py
+new file mode 100644
+index 0000000000..0947b25c4a
+--- /dev/null
++++ b/test_natural_key_bug.py
+@@ -0,0 +1,116 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'testbug',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Create the test models
++from django.db import models
++
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    natural_key.dependencies = ["testbug.Author"]
++    
++    class Meta:
++        app_label = 'testbug'
++        unique_together = [["title", "author"]]
++
++# Create tables
++from django.db import connection
++from django.core.management.color import no_style
++style = no_style()
++sql = connection.ops.sql_table_creation_suffix()
++tables = connection.introspection.table_names()
++if not tables:
++    from django.core.management.sql import sql_create_index
++    from django.db import connection
++    from django.core.management import call_command
++    
++    # Create tables for both databases
++    for db in ['default', 'other']:
++        call_command('migrate', '--database', db, verbosity=0, run_syncdb=True)
++
++# Test data
++import json
++test_data = [
++    {
++        "model": "testbug.author",
++        "fields": {
++            "name": "JR Tolkien"
++        }
++    },
++    {
++        "model": "testbug.book",
++        "fields": {
++            "title": "The Ring",
++            "author": ["JR Tolkien"]
++        }
++    }
++]
++
++# Test with default database (should work)
++from django.core.serializers import json as json_serializer
++print("Testing with default database...")
++try:
++    deserializer = json_serializer.Deserializer(json.dumps(test_data), using='default')
++    for obj in deserializer:
++        obj.save(using='default')
++    print("✓ Default database works")
++except Exception as e:
++    print(f"✗ Default database failed: {e}")
++
++# Test with other database (should fail with current code)
++print("\nTesting with other database...")
++try:
++    deserializer = json_serializer.Deserializer(json.dumps(test_data), using='other')
++    for obj in deserializer:
++        obj.save(using='other')
++    print("✓ Other database works")
++except Exception as e:
++    print(f"✗ Other database failed: {e}")

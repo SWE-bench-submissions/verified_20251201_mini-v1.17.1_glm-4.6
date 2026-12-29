@@ -1,0 +1,219 @@
+diff --git a/compare_original.py b/compare_original.py
+new file mode 100644
+index 0000000000..b4a608a3cf
+--- /dev/null
++++ b/compare_original.py
+@@ -0,0 +1,42 @@
++import inspect
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models.query import QuerySet
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++methods_to_test = ['bulk_create', 'get', 'create', 'update_or_create', 'filter', 'exclude']
++
++for method_name in methods_to_test:
++    if hasattr(QuerySet, method_name):
++        original_signature = inspect.signature(getattr(QuerySet, method_name))
++        manager_signature = inspect.signature(getattr(Person.objects, method_name))
++        print(f"{method_name}:")
++        print(f"  QuerySet: {original_signature}")
++        print(f"  Manager:  {manager_signature}")
++        print()
++    else:
++        print(f"{method_name}: Not found on QuerySet")
+diff --git a/django/db/models/manager.py b/django/db/models/manager.py
+index e37e56cd17..f6f697299d 100644
+--- a/django/db/models/manager.py
++++ b/django/db/models/manager.py
+@@ -1,3 +1,4 @@
++import functools
+ import copy
+ import inspect
+ from importlib import import_module
+@@ -81,11 +82,10 @@ class BaseManager:
+     @classmethod
+     def _get_queryset_methods(cls, queryset_class):
+         def create_method(name, method):
++            @functools.wraps(method)
+             def manager_method(self, *args, **kwargs):
+                 return getattr(self.get_queryset(), name)(*args, **kwargs)
+ 
+-            manager_method.__name__ = method.__name__
+-            manager_method.__doc__ = method.__doc__
+             return manager_method
+ 
+         new_methods = {}
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..bc68f06eed
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,42 @@
++import inspect
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++print("Testing inspect.signature on bulk_create:")
++try:
++    signature = inspect.signature(Person.objects.bulk_create)
++    print(f"Actual signature: {signature}")
++except Exception as e:
++    print(f"Error getting signature: {e}")
++
++# Let's also check what the original signature should be
++from django.db.models.query import QuerySet
++original_method = getattr(QuerySet, 'bulk_create')
++print(f"Expected signature: {inspect.signature(original_method)}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..293af4540d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,43 @@
++import inspect
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Test multiple methods
++methods_to_test = ['bulk_create', 'get', 'create', 'update_or_create', 'filter', 'exclude']
++
++for method_name in methods_to_test:
++    if hasattr(Person.objects, method_name):
++        try:
++            manager_signature = inspect.signature(getattr(Person.objects, method_name))
++            print(f"{method_name}: {manager_signature}")
++        except Exception as e:
++            print(f"{method_name}: Error - {e}")
++    else:
++        print(f"{method_name}: Not available on manager")
+diff --git a/test_metadata.py b/test_metadata.py
+new file mode 100644
+index 0000000000..a77c5b2224
+--- /dev/null
++++ b/test_metadata.py
+@@ -0,0 +1,46 @@
++import inspect
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models.query import QuerySet
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Test that metadata is preserved correctly
++method_name = 'bulk_create'
++original_method = getattr(QuerySet, method_name)
++manager_method = getattr(Person.objects, method_name)
++
++print(f"Method: {method_name}")
++print(f"Original name: {original_method.__name__}")
++print(f"Manager name: {manager_method.__name__}")
++print(f"Names match: {original_method.__name__ == manager_method.__name__}")
++
++print(f"\nOriginal docstring: {original_method.__doc__[:100] if original_method.__doc__ else 'None'}...")
++print(f"Manager docstring: {manager_method.__doc__[:100] if manager_method.__doc__ else 'None'}...")
++print(f"Docstrings match: {original_method.__doc__ == manager_method.__doc__}")
++
++print(f"\nOriginal signature: {inspect.signature(original_method)}")
++print(f"Manager signature: {inspect.signature(manager_method)}")

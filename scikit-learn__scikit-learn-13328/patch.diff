@@ -1,0 +1,250 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..7875d3568
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,52 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: Original issue reproduction
++print("\n1. Testing original issue...")
++X, y, coef = make_regression(n_samples=200, n_features=2, noise=4.0, coef=True, random_state=0)
++X_bool = X > 0
++
++try:
++    huber = HuberRegressor().fit(X_bool, y)
++    print("SUCCESS: Original issue FIXED - HuberRegressor works with boolean X")
++except Exception as e:
++    print(f"ERROR: Original issue NOT FIXED: {e}")
++
++# Test 2: Verify conversion doesn't affect float inputs
++print("\n2. Testing that float inputs still work...")
++try:
++    huber_float = HuberRegressor().fit(X, y)
++    print("SUCCESS: Float inputs work correctly")
++except Exception as e:
++    print(f"ERROR: Float inputs broken: {e}")
++
++# Test 3: Verify conversion is only done when needed
++print("\n3. Testing dtype-specific behavior...")
++X_int = X.astype(int)
++try:
++    huber_int = HuberRegressor().fit(X_int, y)
++    print("SUCCESS: Integer inputs work correctly")
++except Exception as e:
++    print(f"ERROR: Integer inputs broken: {e}")
++
++# Test 4: Test with sample weights
++print("\n4. Testing with sample weights...")
++sample_weight = np.random.random(len(y))
++try:
++    huber_sw = HuberRegressor().fit(X_bool, y, sample_weight=sample_weight)
++    print("SUCCESS: Boolean inputs with sample weights work correctly")
++except Exception as e:
++    print(f"ERROR: Boolean inputs with sample weights broken: {e}")
++
++# Test 5: Test with different parameters
++print("\n5. Testing with different HuberRegressor parameters...")
++try:
++    huber_params = HuberRegressor(epsilon=1.5, alpha=0.01, max_iter=200).fit(X_bool, y)
++    print("SUCCESS: Boolean inputs with custom parameters work correctly")
++except Exception as e:
++    print(f"ERROR: Boolean inputs with custom parameters broken: {e}")
++
++print("\n=== All Tests Completed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..39a5d01f0
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++# Random data
++X, y, coef = make_regression(n_samples=200, n_features=2, noise=4.0, coef=True, random_state=0)
++X_bool = X > 0
++X_bool_as_float = np.asarray(X_bool, dtype=float)
++
++print("Testing with float X...")
++# Works
++huber = HuberRegressor().fit(X, y)
++print("Success with float X")
++
++print("Testing with boolean X...")
++# Fails (!)
++try:
++    huber = HuberRegressor().fit(X_bool, y)
++    print("Success with boolean X")
++except Exception as e:
++    print(f"Error with boolean X: {e}")
++
++print("Testing with boolean converted to float X...")
++# Also works
++huber = HuberRegressor().fit(X_bool_as_float, y)
++print("Success with boolean converted to float X")
+diff --git a/sklearn/linear_model/huber.py b/sklearn/linear_model/huber.py
+index 65c686400..956b9b277 100644
+--- a/sklearn/linear_model/huber.py
++++ b/sklearn/linear_model/huber.py
+@@ -49,6 +49,9 @@ def _huber_loss_and_gradient(w, X, y, epsilon, alpha, sample_weight=None):
+         coefficient, intercept and the scale as a vector.
+     """
+     _, n_features = X.shape
++    # Convert boolean X to float to avoid numpy negative operator error
++    if X.dtype == bool:
++        X = X.astype(float)
+     fit_intercept = (n_features + 2 == w.shape[0])
+     if fit_intercept:
+         intercept = w[-2]
+diff --git a/test_consistency.py b/test_consistency.py
+new file mode 100644
+index 000000000..38e9912c7
+--- /dev/null
++++ b/test_consistency.py
+@@ -0,0 +1,41 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++# Generate base data
++X, y, coef = make_regression(n_samples=100, n_features=3, noise=1.0, coef=True, random_state=42)
++
++# Create boolean version
++X_bool = X > 0
++X_bool_as_float = X_bool.astype(float)
++
++print("Testing consistency between boolean and float inputs...")
++
++# Fit with boolean input
++huber_bool = HuberRegressor().fit(X_bool, y)
++
++# Fit with boolean converted to float input  
++huber_float = HuberRegressor().fit(X_bool_as_float, y)
++
++# Compare coefficients
++coef_diff = np.abs(huber_bool.coef_ - huber_float.coef_)
++max_coef_diff = np.max(coef_diff)
++
++print(f"Max coefficient difference: {max_coef_diff:.10f}")
++print(f"Boolean coefficients: {huber_bool.coef_}")
++print(f"Float coefficients:   {huber_float.coef_}")
++
++# They should be very similar (allowing for minor numerical differences)
++assert max_coef_diff < 1e-10, f"Coefs differ too much: {max_coef_diff}"
++
++# Test predictions are also similar
++pred_bool = huber_bool.predict(X_bool)
++pred_float = huber_float.predict(X_bool_as_float)
++
++pred_diff = np.abs(pred_bool - pred_float)
++max_pred_diff = np.max(pred_diff)
++print(f"Max prediction difference: {max_pred_diff:.10f}")
++
++assert max_pred_diff < 1e-10, f"Predictions differ too much: {max_pred_diff}"
++
++print("SUCCESS: Boolean and float inputs give consistent results!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..a44535649
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,44 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++def test_case(name, X, y):
++    print(f"Testing {name}...")
++    try:
++        huber = HuberRegressor().fit(X, y)
++        print(f"SUCCESS with {name}")
++        # Check that coefficients are reasonable (not NaN or inf)
++        assert not np.any(np.isnan(huber.coef_)), f"NaN coefficients in {name}"
++        assert not np.any(np.isinf(huber.coef_)), f"Inf coefficients in {name}"
++        return True
++    except Exception as e:
++        print(f"ERROR with {name}: {e}")
++        return False
++
++# Generate base data
++X, y, coef = make_regression(n_samples=100, n_features=3, noise=1.0, coef=True, random_state=42)
++
++# Test cases
++test_case("regular float X", X, y)
++
++# All False boolean array
++X_all_false = np.zeros_like(X, dtype=bool)
++test_case("all False boolean X", X_all_false, y)
++
++# All True boolean array  
++X_all_true = np.ones_like(X, dtype=bool)
++test_case("all True boolean X", X_all_true, y)
++
++# Mixed boolean array
++X_mixed_bool = (X > np.median(X))
++test_case("mixed boolean X", X_mixed_bool, y)
++
++# Sparse boolean (mostly False)
++X_sparse_bool = np.random.random(X.shape) < 0.1
++test_case("sparse boolean X (10% True)", X_sparse_bool, y)
++
++# Single feature boolean
++X_single_bool = X[:, 0:1] > 0
++test_case("single feature boolean X", X_single_bool, y)
++
++print("\nAll tests completed!")
+diff --git a/test_mixed_dtypes.py b/test_mixed_dtypes.py
+new file mode 100644
+index 000000000..059170dfe
+--- /dev/null
++++ b/test_mixed_dtypes.py
+@@ -0,0 +1,43 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++# Generate base data
++X, y, coef = make_regression(n_samples=100, n_features=3, noise=1.0, coef=True, random_state=42)
++
++# Create mixed dtype array: first column boolean, others float
++X_mixed = X.copy()
++X_mixed[:, 0] = X_mixed[:, 0] > 0  # Make first column boolean
++
++# For structured arrays, we need to create a different approach
++# Let's create a 2D array where different columns have different dtypes
++print("Testing mixed dtype inputs...")
++
++# Test with structured array approach
++X_float = X.astype(float)
++
++# Make a copy where first column is boolean
++X_bool_first = X_float.copy()
++X_bool_first[:, 0] = (X_bool_first[:, 0] > 0).astype(bool)
++
++print(f"X mixed dtype shape: {X_bool_first.shape}")
++print(f"X mixed dtype column 0 dtype: {X_bool_first[:, 0].dtype}")
++print(f"X mixed dtype column 1 dtype: {X_bool_first[:, 1].dtype}")
++
++try:
++    huber = HuberRegressor().fit(X_bool_first, y)
++    print("SUCCESS with mixed dtype input (first column bool)")
++    print(f"Coefficients: {huber.coef_}")
++except Exception as e:
++    print(f"ERROR with mixed dtype input: {e}")
++
++# Also test with all columns boolean (already tested, but good to double-check)
++X_all_bool = X > 0
++try:
++    huber = HuberRegressor().fit(X_all_bool, y)
++    print("SUCCESS with all boolean input")
++    print(f"Coefficients: {huber.coef_}")
++except Exception as e:
++    print(f"ERROR with all boolean input: {e}")
++
++print("Mixed dtype tests completed!")

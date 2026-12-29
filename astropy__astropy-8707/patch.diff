@@ -1,0 +1,376 @@
+diff --git a/astropy/io/fits/card.py b/astropy/io/fits/card.py
+index 8c1ac5d738..3f0e7c0a45 100644
+--- a/astropy/io/fits/card.py
++++ b/astropy/io/fits/card.py
+@@ -5,7 +5,7 @@ import warnings
+ 
+ import numpy as np
+ 
+-from .util import _str_to_num, _is_int, translate, _words_group
++from .util import _str_to_num, _is_int, translate, _words_group, decode_ascii
+ from .verify import _Verify, _ErrList, VerifyError, VerifyWarning
+ 
+ from . import conf
+@@ -553,11 +553,13 @@ class Card(_Verify):
+         card(s).
+         """
+ 
++        # Convert bytes to string if necessary
++        image = decode_ascii(image)
++
+         card = cls()
+         card._image = _pad(image)
+         card._verified = False
+         return card
+-
+     @classmethod
+     def normalize_keyword(cls, keyword):
+         """
+diff --git a/astropy/io/fits/header.py b/astropy/io/fits/header.py
+index ad07e6d52d..25496185dd 100644
+--- a/astropy/io/fits/header.py
++++ b/astropy/io/fits/header.py
+@@ -334,11 +334,11 @@ class Header:
+ 
+         Parameters
+         ----------
+-        data : str
+-           String containing the entire header.
++        data : str or bytes
++           String or bytes containing the entire header.
+ 
+-        sep : str, optional
+-            The string separating cards from each other, such as a newline.  By
++        sep : str or bytes, optional
++            The string or bytes separating cards from each other, such as a newline.  By
+             default there is no card separator (as is the case in a raw FITS
+             file).
+ 
+@@ -350,6 +350,10 @@ class Header:
+ 
+         cards = []
+ 
++        # Convert bytes to string if necessary
++        sep = decode_ascii(sep)
++        data = decode_ascii(data)
++
+         # If the card separator contains characters that may validly appear in
+         # a card, the only way to unambiguously distinguish between cards is to
+         # require that they be Card.length long.  However, if the separator
+@@ -409,8 +413,8 @@ class Header:
+             to be read.  For open file handles the file pointer must be at the
+             beginning of the header.
+ 
+-        sep : str, optional
+-            The string separating cards from each other, such as a newline.  By
++        sep : str or bytes, optional
++            The string or bytes separating cards from each other, such as a newline.  By
+             default there is no card separator (as is the case in a raw FITS
+             file).
+ 
+@@ -596,7 +600,7 @@ class Header:
+ 
+         Parameters
+         ----------
+-        sep : str, optional
++        sep : str or bytes, optional
+             The character or string with which to separate cards.  By default
+             there is no separator, but one could use ``'\\n'``, for example, to
+             separate each card with a new line
+@@ -647,7 +651,7 @@ class Header:
+             Either the pathname of a file, or an open file handle or file-like
+             object
+ 
+-        sep : str, optional
++        sep : str or bytes, optional
+             The character or string with which to separate cards.  By default
+             there is no separator, but one could use ``'\\n'``, for example, to
+             separate each card with a new line
+diff --git a/test_bytes_support_final.py b/test_bytes_support_final.py
+new file mode 100644
+index 0000000000..89b75addba
+--- /dev/null
++++ b/test_bytes_support_final.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++"""
++Final verification test for bytes support in Header.fromstring and Card.fromstring
++This test verifies the fix for the GitHub issue where these methods didn't accept Python 3 bytes.
++"""
++
++from astropy.io.fits import Header, Card
++
++def test_pr_description_requirements():
++    """
++    Test the specific requirements mentioned in the PR description:
++    - Header.fromstring should accept unicode or bytes string types
++    - Card.fromstring should accept unicode or bytes string types
++    """
++    
++    # Test data
++    header_content = "SIMPLE  =                    T / Test header\nEND" + " " * 77
++    card_content = "KEYWORD = 'value'    / test comment"
++    
++    print("Testing PR description requirements:")
++    print("=" * 50)
++    
++    # Test Header.fromstring with different types
++    try:
++        # Unicode string (should still work)
++        header1 = Header.fromstring(header_content)
++        print("✓ Header.fromstring accepts unicode str")
++        
++        # Bytes string (should now work)
++        header2 = Header.fromstring(header_content.encode('ascii'))
++        print("✓ Header.fromstring accepts bytes")
++        
++        # Verify results are equivalent
++        assert len(header1.cards) == len(header2.cards)
++        print("✓ Header results are equivalent for str and bytes input")
++        
++    except Exception as e:
++        print(f"✗ Header.fromstring test failed: {e}")
++        return False
++    
++    # Test Card.fromstring with different types
++    try:
++        # Unicode string (should still work)
++        card1 = Card.fromstring(card_content)
++        print("✓ Card.fromstring accepts unicode str")
++        
++        # Bytes string (should now work)
++        card2 = Card.fromstring(card_content.encode('ascii'))
++        print("✓ Card.fromstring accepts bytes")
++        
++        # Verify results are equivalent
++        assert card1.keyword == card2.keyword
++        assert card1.value == card2.value
++        print("✓ Card results are equivalent for str and bytes input")
++        
++    except Exception as e:
++        print(f"✗ Card.fromstring test failed: {e}")
++        return False
++    
++    return True
++
++def test_separator_support():
++    """Test that the sep parameter also works with bytes."""
++    
++    header_with_newlines = "SIMPLE  =                    T / Test\nEND" + " " * 77
++    
++    try:
++        # Test with bytes separator
++        header = Header.fromstring(header_with_newlines, sep=b'\n')
++        print("✓ Header.fromstring accepts bytes separator")
++        return True
++    except Exception as e:
++        print(f"✗ Header.fromstring bytes separator test failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Final verification of bytes support fix")
++    print("=" * 60)
++    
++    success = True
++    success &= test_pr_description_requirements()
++    success &= test_separator_support()
++    
++    print("\n" + "=" * 60)
++    if success:
++        print("✅ SUCCESS: All PR requirements are satisfied!")
++        print("The issue 'Header.fromstring does not accept Python 3 bytes' is FIXED")
++    else:
++        print("❌ FAILURE: Some requirements are not met")
+diff --git a/test_comprehensive_fromstring.py b/test_comprehensive_fromstring.py
+new file mode 100644
+index 0000000000..444f06e66c
+--- /dev/null
++++ b/test_comprehensive_fromstring.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++
++# Comprehensive test for Header.fromstring and Card.fromstring bytes support
++
++from astropy.io.fits import Header, Card
++
++def test_header_fromstring():
++    """Test Header.fromstring with various input types and separators."""
++    
++    # Test data
++    header_str = """SIMPLE  =                    T / conforms to FITS standard                      
++BITPIX  =                    8 / array data type                                
++NAXIS   =                    0 / number of array dimensions                     
++END     """
++    
++    # Test with str input
++    try:
++        header1 = Header.fromstring(header_str)
++        print("✓ Header.fromstring with str input works")
++    except Exception as e:
++        print(f"✗ Header.fromstring with str failed: {e}")
++        return False
++    
++    # Test with bytes input
++    try:
++        header2 = Header.fromstring(header_str.encode('ascii'))
++        print("✓ Header.fromstring with bytes input works")
++    except Exception as e:
++        print(f"✗ Header.fromstring with bytes failed: {e}")
++        return False
++    
++    # Test with str separator
++    try:
++        header_with_sep = Header.fromstring(header_str.replace('\n', '\n'), sep='\n')
++        print("✓ Header.fromstring with str separator works")
++    except Exception as e:
++        print(f"✗ Header.fromstring with str separator failed: {e}")
++        return False
++    
++    # Test with bytes separator
++    try:
++        header_with_bytes_sep = Header.fromstring(header_str.replace('\n', '\n'), sep=b'\n')
++        print("✓ Header.fromstring with bytes separator works")
++    except Exception as e:
++        print(f"✗ Header.fromstring with bytes separator failed: {e}")
++        return False
++    
++    # Verify the headers are equivalent
++    if len(header1.cards) == len(header2.cards):
++        print("✓ Headers from str and bytes input have same number of cards")
++    else:
++        print(f"✗ Headers have different card counts: {len(header1.cards)} vs {len(header2.cards)}")
++        return False
++    
++    return True
++
++def test_card_fromstring():
++    """Test Card.fromstring with various input types."""
++    
++    card_str = "KEYWORD = 'value'    / comment"
++    
++    # Test with str input
++    try:
++        card1 = Card.fromstring(card_str)
++        print("✓ Card.fromstring with str input works")
++    except Exception as e:
++        print(f"✗ Card.fromstring with str failed: {e}")
++        return False
++    
++    # Test with bytes input
++    try:
++        card2 = Card.fromstring(card_str.encode('ascii'))
++        print("✓ Card.fromstring with bytes input works")
++    except Exception as e:
++        print(f"✗ Card.fromstring with bytes failed: {e}")
++        return False
++    
++    # Verify the cards are equivalent
++    if card1.keyword == card2.keyword and card1.value == card2.value:
++        print("✓ Cards from str and bytes input are equivalent")
++    else:
++        print(f"✗ Cards are not equivalent: {card1.keyword}={card1.value} vs {card2.keyword}={card2.value}")
++        return False
++    
++    return True
++
++def test_edge_cases():
++    """Test edge cases and potential error conditions."""
++    
++    # Test with empty string
++    try:
++        empty_card = Card.fromstring("")
++        print("✓ Card.fromstring with empty string works")
++    except Exception as e:
++        print(f"✗ Card.fromstring with empty string failed: {e}")
++    
++    # Test with empty bytes
++    try:
++        empty_card_bytes = Card.fromstring(b"")
++        print("✓ Card.fromstring with empty bytes works")
++    except Exception as e:
++        print(f"✗ Card.fromstring with empty bytes failed: {e}")
++    
++    # Test with minimal header
++    minimal_header = "END" + " " * 77
++    try:
++        header1 = Header.fromstring(minimal_header)
++        header2 = Header.fromstring(minimal_header.encode('ascii'))
++        print("✓ Header.fromstring with minimal header works for both str and bytes")
++    except Exception as e:
++        print(f"✗ Header.fromstring with minimal header failed: {e}")
++    
++    return True
++
++if __name__ == "__main__":
++    print("Running comprehensive tests for fromstring bytes support")
++    print("=" * 60)
++    
++    success = True
++    success &= test_header_fromstring()
++    print()
++    success &= test_card_fromstring()
++    print()
++    success &= test_edge_cases()
++    
++    print("\n" + "=" * 60)
++    if success:
++        print("All tests passed!")
++    else:
++        print("Some tests failed!")
+diff --git a/test_fromstring_issue.py b/test_fromstring_issue.py
+new file mode 100644
+index 0000000000..26c99a992f
+--- /dev/null
++++ b/test_fromstring_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the Header.fromstring bytes issue
++
++import sys
++from astropy.io.fits import Header, Card
++
++# Create a simple FITS header string
++header_str = """SIMPLE  =                    T / conforms to FITS standard                      
++BITPIX  =                    8 / array data type                                
++NAXIS   =                    0 / number of array dimensions                     
++NAXIS1  =                    1                                                  
++NAXIS2  =                    2                                                  
++END     """  
++
++print("Testing Header.fromstring with different input types:")
++print("=" * 50)
++
++# Test with str (should work)
++try:
++    header1 = Header.fromstring(header_str)
++    print("✓ Header.fromstring with str works")
++except Exception as e:
++    print(f"✗ Header.fromstring with str failed: {e}")
++
++# Test with bytes (currently fails)
++try:
++    header_bytes = header_str.encode('ascii')
++    header2 = Header.fromstring(header_bytes)
++    print("✓ Header.fromstring with bytes works")
++except Exception as e:
++    print(f"✗ Header.fromstring with bytes failed: {e}")
++
++print("\nTesting Card.fromstring with different input types:")
++print("=" * 50)
++
++# Test Card.fromstring with str (should work)
++try:
++    card_str = "KEYWORD = 'value'    / comment"
++    card1 = Card.fromstring(card_str)
++    print("✓ Card.fromstring with str works")
++except Exception as e:
++    print(f"✗ Card.fromstring with str failed: {e}")
++
++# Test Card.fromstring with bytes (currently fails)
++try:
++    card_bytes = card_str.encode('ascii')
++    card2 = Card.fromstring(card_bytes)
++    print("✓ Card.fromstring with bytes works")
++except Exception as e:
++    print(f"✗ Card.fromstring with bytes failed: {e}")

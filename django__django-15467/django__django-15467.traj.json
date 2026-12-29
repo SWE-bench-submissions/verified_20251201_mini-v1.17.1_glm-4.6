@@ -1,0 +1,1393 @@
+{
+  "info": {
+    "exit_status": "Submitted",
+    "submission": "diff --git a/debug_default.py b/debug_default.py\nnew file mode 100644\nindex 0000000000..4b8f3067cb\n--- /dev/null\n+++ b/debug_default.py\n@@ -0,0 +1,73 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.utils.translation import gettext as _\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def debug_default_behavior():\n+    \"\"\"Debug the default behavior.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    \n+    # Create a mock request\n+    from django.http import HttpRequest\n+    request = HttpRequest()\n+    \n+    # Test the translation function\n+    print(f\"_('None') = {_('None')}\")\n+    print(f\"type(_('None')) = {type(_('None'))}\")\n+    \n+    # Get the form field\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"db_field.blank = {db_field.blank}\")\n+    print(f\"form_field.empty_label = {repr(form_field.empty_label)}\")\n+    print(f\"type(form_field.empty_label) = {type(form_field.empty_label)}\")\n+    \n+    # Let's also check what happens with the conditional logic\n+    test_result = _(\"None\") if db_field.blank else None\n+    print(f\"_('None') if db_field.blank else None = {repr(test_result)}\")\n+\n+if __name__ == '__main__':\n+    debug_default_behavior()\ndiff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py\nindex 64be087bf1..6d4f2865ab 100644\n--- a/django/contrib/admin/options.py\n+++ b/django/contrib/admin/options.py\n@@ -269,7 +269,7 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):\n                         \"class\": get_ul_class(self.radio_fields[db_field.name]),\n                     }\n                 )\n-                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n+                kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n \n         if \"queryset\" not in kwargs:\n             queryset = self.get_field_queryset(db, db_field, request)\ndiff --git a/test_edge_cases.py b/test_edge_cases.py\nnew file mode 100644\nindex 0000000000..3ac56440ff\n--- /dev/null\n+++ b/test_edge_cases.py\n@@ -0,0 +1,140 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+from django.http import HttpRequest\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def test_default_empty_label():\n+    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        # No custom formfield_for_foreignkey override\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 1 - Default empty_label: {form_field.empty_label}\")\n+    return form_field.empty_label == \"None\"\n+\n+def test_required_field():\n+    \"\"\"Test that empty_label is None for required fields.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'required_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'required_field':\n+                kwargs['empty_label'] = \"This should be ignored\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('required_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 2 - Required field empty_label: {form_field.empty_label}\")\n+    return form_field.empty_label is None\n+\n+def test_explicit_none():\n+    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = None\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 3 - Explicit None empty_label: {form_field.empty_label}\")\n+    # When explicitly set to None, it should use the default \"None\"\n+    return form_field.empty_label == \"None\"\n+\n+def test_empty_string():\n+    \"\"\"Test when empty_label is set to empty string.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 4 - Empty string empty_label: '{form_field.empty_label}'\")\n+    # Empty string is falsy, so it should fall back to \"None\"\n+    return form_field.empty_label == \"None\"\n+\n+if __name__ == '__main__':\n+    print(\"Testing edge cases for radio_fields empty_label fix...\")\n+    \n+    tests = [\n+        test_default_empty_label,\n+        test_required_field,\n+        test_explicit_none,\n+        test_empty_string,\n+    ]\n+    \n+    results = []\n+    for test in tests:\n+        try:\n+            result = test()\n+            results.append(result)\n+            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n+            print(f\"Status: {status}\\n\")\n+        except Exception as e:\n+            print(f\"\u274c ERROR: {e}\\n\")\n+            results.append(False)\n+    \n+    all_passed = all(results)\n+    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n+    sys.exit(0 if all_passed else 1)\ndiff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py\nnew file mode 100644\nindex 0000000000..27ca304519\n--- /dev/null\n+++ b/test_edge_cases_fixed.py\n@@ -0,0 +1,161 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+from django.http import HttpRequest\n+from django.utils.translation import gettext as _\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def test_default_empty_label():\n+    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        # No custom formfield_for_foreignkey override\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 1 - Default empty_label: {repr(form_field.empty_label)}\")\n+    print(f\"Expected default: {repr(_('None'))}\")\n+    return form_field.empty_label == _('None')\n+\n+def test_required_field():\n+    \"\"\"Test that empty_label is None for required fields.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'required_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'required_field':\n+                kwargs['empty_label'] = \"This should be ignored\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('required_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 2 - Required field empty_label: {repr(form_field.empty_label)}\")\n+    return form_field.empty_label is None\n+\n+def test_explicit_none():\n+    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = None\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 3 - Explicit None empty_label: {repr(form_field.empty_label)}\")\n+    # When explicitly set to None, it should use the default _('None')\n+    return form_field.empty_label == _('None')\n+\n+def test_empty_string():\n+    \"\"\"Test when empty_label is set to empty string.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 4 - Empty string empty_label: {repr(form_field.empty_label)}\")\n+    # Empty string is falsy, so it should fall back to _('None')\n+    return form_field.empty_label == _('None')\n+\n+def test_custom_label():\n+    \"\"\"Test the main use case - custom empty_label.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 5 - Custom empty_label: {repr(form_field.empty_label)}\")\n+    return form_field.empty_label == \"I WANT TO SET MY OWN EMPTY LABEL\"\n+\n+if __name__ == '__main__':\n+    print(\"Testing edge cases for radio_fields empty_label fix...\")\n+    \n+    tests = [\n+        test_default_empty_label,\n+        test_required_field,\n+        test_explicit_none,\n+        test_empty_string,\n+        test_custom_label,\n+    ]\n+    \n+    results = []\n+    for test in tests:\n+        try:\n+            result = test()\n+            results.append(result)\n+            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n+            print(f\"Status: {status}\\n\")\n+        except Exception as e:\n+            print(f\"\u274c ERROR: {e}\\n\")\n+            results.append(False)\n+    \n+    all_passed = all(results)\n+    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n+    sys.exit(0 if all_passed else 1)\ndiff --git a/test_pr_scenario.py b/test_pr_scenario.py\nnew file mode 100644\nindex 0000000000..1618214bd7\n--- /dev/null\n+++ b/test_pr_scenario.py\n@@ -0,0 +1,73 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.http import HttpRequest\n+\n+# Create test models exactly as described in the PR\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+# Corrected implementation - radio_fields should be a dict\n+class MyModelAdmin(ModelAdmin):\n+    radio_fields = {'myfield': 'admin'}  # Fixed: should be dict, not tuple\n+    \n+    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+        if db_field.name == 'myfield':\n+            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+\n+def test_pr_scenario():\n+    \"\"\"Test the exact scenario described in the PR.\"\"\"\n+    site.register(TestRelatedModel)\n+    admin = MyModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('myfield')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n+    \n+    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+    if form_field.empty_label == expected_label:\n+        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n+        return True\n+    else:\n+        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n+        return False\n+\n+if __name__ == '__main__':\n+    print(\"Testing exact PR scenario...\")\n+    success = test_pr_scenario()\n+    sys.exit(0 if success else 1)\ndiff --git a/test_radio_fields_fix.py b/test_radio_fields_fix.py\nnew file mode 100644\nindex 0000000000..f45f6c6778\n--- /dev/null\n+++ b/test_radio_fields_fix.py\n@@ -0,0 +1,85 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+# Custom ModelAdmin that tries to set custom empty_label\n+class TestModelAdmin(ModelAdmin):\n+    radio_fields = {'foreign_field': 'admin'}\n+    \n+    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+        if db_field.name == 'foreign_field':\n+            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+\n+def test_radio_fields_empty_label():\n+    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n+    # Register models with admin site\n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    \n+    # Create a mock request\n+    from django.http import HttpRequest\n+    request = HttpRequest()\n+    \n+    # Get the form field\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Widget type: {type(form_field.widget)}\")\n+    print(f\"Empty label: {form_field.empty_label}\")\n+    \n+    # Check if the custom empty_label is preserved\n+    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+    if form_field.empty_label == expected_label:\n+        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n+        return True\n+    elif form_field.empty_label == \"None\":\n+        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n+        return False\n+    else:\n+        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n+        return False\n+\n+if __name__ == '__main__':\n+    print(\"Testing radio_fields empty_label fix...\")\n+    success = test_radio_fields_empty_label()\n+    sys.exit(0 if success else 1)\n",
+    "model_stats": {
+      "instance_cost": 0.04014940000000001,
+      "api_calls": 27
+    },
+    "mini_version": "1.17.1",
+    "config": {
+      "agent": {
+        "system_template": "You are a helpful assistant that can interact multiple times with a computer shell to solve programming tasks.\nYour response must contain exactly ONE bash code block with ONE command (or commands connected with && or ||).\n\nInclude a THOUGHT section before your command where you explain your reasoning process.\nFormat your response as shown in <format_example>.\n\n<format_example>\nTHOUGHT: Your reasoning and analysis here\n\n```bash\nyour_command_here\n```\n</format_example>\n\nFailure to follow these rules will cause your response to be rejected.\n",
+        "instance_template": "<pr_description>\nConsider the following PR description:\n{{task}}\n</pr_description>\n\n<instructions>\n# Task Instructions\n\n## Overview\nYou're a software engineer interacting continuously with a computer by submitting commands.\nYou'll be helping implement necessary changes to meet requirements in the PR description.\nYour task is specifically to make changes to non-test files in the current directory in order to fix the issue described in the PR description in a way that is general and consistent with the codebase.\n\nIMPORTANT: This is an interactive process where you will think and issue ONE command, see its result, then think and issue your next command.\n\nFor each response:\n1. Include a THOUGHT section explaining your reasoning and what you're trying to accomplish\n2. Provide exactly ONE bash command to execute\n\n## Important Boundaries\n- MODIFY: Regular source code files in /testbed (this is the working directory for all your subsequent commands)\n- DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)\n\n## Recommended Workflow\n1. Analyze the codebase by finding and reading relevant files\n2. Create a script to reproduce the issue\n3. Edit the source code to resolve the issue\n4. Verify your fix works by running your script again\n5. Test edge cases to ensure your fix is robust\n\n## Command Execution Rules\nYou are operating in an environment where\n1. You write a single command\n2. The system executes that command in a subshell\n3. You see the result\n4. You write your next command\n\nEach response should include:\n1. A **THOUGHT** section where you explain your reasoning and plan\n2. A single bash code block with your command\n\nFormat your responses like this:\n\n<format_example>\nTHOUGHT: Here I explain my reasoning process, analysis of the current situation,\nand what I'm trying to accomplish with the command below.\n\n```bash\nyour_command_here\n```\n</format_example>\n\nCommands must be specified in a single bash code block:\n\n```bash\nyour_command_here\n```\n\n**CRITICAL REQUIREMENTS:**\n- Your response SHOULD include a THOUGHT section explaining your reasoning\n- Your response MUST include EXACTLY ONE bash code block\n- This bash block MUST contain EXACTLY ONE command (or a set of commands connected with && or ||)\n- If you include zero or multiple bash blocks, or no command at all, YOUR RESPONSE WILL FAIL\n- Do NOT try to run multiple independent commands in separate blocks in one response\n- Directory or environment variable changes are not persistent. Every action is executed in a new subshell.\n- However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files\n\nExample of a CORRECT response:\n<example_response>\nTHOUGHT: I need to understand the structure of the repository first. Let me check what files are in the current directory to get a better understanding of the codebase.\n\n```bash\nls -la\n```\n</example_response>\n\nExample of an INCORRECT response:\n<example_response>\nTHOUGHT: I need to examine the codebase and then look at a specific file. I'll run multiple commands to do this.\n\n```bash\nls -la\n```\n\nNow I'll read the file:\n\n```bash\ncat file.txt\n```\n</example_response>\n\nIf you need to run multiple commands, either:\n1. Combine them in one block using && or ||\n```bash\ncommand1 && command2 || echo \"Error occurred\"\n```\n\n2. Wait for the first command to complete, see its output, then issue the next command in your following response.\n\n## Environment Details\n- You have a full Linux shell environment\n- Always use non-interactive flags (-y, -f) for commands\n- Avoid interactive tools like vi, nano, or any that require user input\n- If a command isn't available, you can install it\n\n## Useful Command Examples\n\n### Create a new file:\n```bash\ncat <<'EOF' > newfile.py\nimport numpy as np\nhello = \"world\"\nprint(hello)\nEOF\n```\n\n### Edit files with sed:\n```bash\n# Replace all occurrences\nsed -i 's/old_string/new_string/g' filename.py\n\n# Replace only first occurrence\nsed -i 's/old_string/new_string/' filename.py\n\n# Replace first occurrence on line 1\nsed -i '1s/old_string/new_string/' filename.py\n\n# Replace all occurrences in lines 1-10\nsed -i '1,10s/old_string/new_string/g' filename.py\n```\n\n### View file content:\n```bash\n# View specific lines with numbers\nnl -ba filename.py | sed -n '10,20p'\n```\n\n### Any other command you want to run\n```bash\nanything\n```\n\n## Submission\nWhen you've completed your work (reading, editing, testing), and cannot make further progress\nissue exactly the following command:\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git add -A && git diff --cached\n```\n\nThis command will submit your work.\nYou cannot continue working (reading, editing, testing) in any way on this task after submitting.\n</instructions>\n",
+        "timeout_template": "The last command <command>{{action['action']}}</command> timed out and has been killed.\nThe output of the command was:\n <output>\n{{output}}\n</output>\nPlease try another command and make sure to avoid those requiring interactive input.",
+        "format_error_template": "Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.\n\nPlease format your action in triple backticks as shown in <response_example>.\n\n<response_example>\nHere are some thoughts about why you want to perform the action.\n\n```bash\n<action>\n```\n</response_example>\n\nIf you have completed your assignment, please consult the first message about how to\nsubmit your solution (you will not be able to continue working on this task after that).\n",
+        "action_observation_template": "<returncode>{{output.returncode}}</returncode>\n{% if output.output | length < 10000 -%}\n<output>\n{{ output.output -}}\n</output>\n{%- else -%}\n<warning>\nThe output of your last command was too long.\nPlease try a different command that produces less output.\nIf you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.\nIf you're using grep or find and it produced too much output, you can use a more selective search pattern.\nIf you really need to see something from the full command's output, you can redirect output to a file and then search in that file.\n</warning>\n{%- set elided_chars = output.output | length - 10000 -%}\n<output_head>\n{{ output.output[:5000] }}\n</output_head>\n<elided_chars>\n{{ elided_chars }} characters elided\n</elided_chars>\n<output_tail>\n{{ output.output[-5000:] }}\n</output_tail>\n{%- endif -%}\n",
+        "action_regex": "```bash\\s*\\n(.*?)\\n```",
+        "step_limit": 250,
+        "cost_limit": 3.0
+      },
+      "model": {
+        "model_name": "glm-4.6",
+        "model_kwargs": {
+          "api_base": "https://api.z.ai/api/paas/v4",
+          "temperature": 1.0,
+          "api_key": "cdc4afb563414cf58e9fb141c5d908b6.mg2bzaQIF3QCV6qn"
+        },
+        "litellm_model_registry": "/home/klieret/litellm_model_registry.json",
+        "set_cache_control": null,
+        "cost_tracking": "default"
+      },
+      "environment": {
+        "image": "docker.io/swebench/sweb.eval.x86_64.django_1776_django-15467:latest",
+        "cwd": "/testbed",
+        "env": {
+          "PAGER": "cat",
+          "MANPAGER": "cat",
+          "LESS": "-R",
+          "PIP_PROGRESS_BAR": "off",
+          "TQDM_DISABLE": "1"
+        },
+        "forward_env": [],
+        "timeout": 60,
+        "executable": "docker",
+        "run_args": [
+          "--rm"
+        ],
+        "container_timeout": "2h",
+        "pull_timeout": 120
+      },
+      "agent_type": "minisweagent.run.extra.swebench.ProgressTrackingAgent",
+      "model_type": "minisweagent.models.litellm_model.LitellmModel",
+      "environment_type": "minisweagent.environments.docker.DockerEnvironment"
+    }
+  },
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a helpful assistant that can interact multiple times with a computer shell to solve programming tasks.\nYour response must contain exactly ONE bash code block with ONE command (or commands connected with && or ||).\n\nInclude a THOUGHT section before your command where you explain your reasoning process.\nFormat your response as shown in <format_example>.\n\n<format_example>\nTHOUGHT: Your reasoning and analysis here\n\n```bash\nyour_command_here\n```\n</format_example>\n\nFailure to follow these rules will cause your response to be rejected.",
+      "timestamp": 1764663965.2641044
+    },
+    {
+      "role": "user",
+      "content": "<pr_description>\nConsider the following PR description:\nModelAdmin with defined radio_fields override empty_label\nDescription\n\t\nModelAdmin drops my \"empty_label\" and set \"default_empty_label\". For example:\nclass MyModelAdmin(ModelAdmin):\n\tradio_fields = 'myfield',\n\tdef formfield_for_foreignkey(self, db_field, *args, **kwargs):\n\t\tif db_field.name == 'myfield':\n\t\t\tkwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n\t\treturn super().formfield_for_foreignkey(db_field, *args, **kwargs)\nYou get never the \"I WANT TO SET MY OWN EMPTY LABEL\"\nHow to fix it:\nIn django\\contrib\\admin\\options.py, row 234:\nkwargs['empty_label'] = _('None') if db_field.blank else None\nShould be changed on:\nkwargs['empty_label'] = (kwargs.get('empty_label') or _('None')) if db_field.blank else None\n\n</pr_description>\n\n<instructions>\n# Task Instructions\n\n## Overview\nYou're a software engineer interacting continuously with a computer by submitting commands.\nYou'll be helping implement necessary changes to meet requirements in the PR description.\nYour task is specifically to make changes to non-test files in the current directory in order to fix the issue described in the PR description in a way that is general and consistent with the codebase.\n\nIMPORTANT: This is an interactive process where you will think and issue ONE command, see its result, then think and issue your next command.\n\nFor each response:\n1. Include a THOUGHT section explaining your reasoning and what you're trying to accomplish\n2. Provide exactly ONE bash command to execute\n\n## Important Boundaries\n- MODIFY: Regular source code files in /testbed (this is the working directory for all your subsequent commands)\n- DO NOT MODIFY: Tests, configuration files (pyproject.toml, setup.cfg, etc.)\n\n## Recommended Workflow\n1. Analyze the codebase by finding and reading relevant files\n2. Create a script to reproduce the issue\n3. Edit the source code to resolve the issue\n4. Verify your fix works by running your script again\n5. Test edge cases to ensure your fix is robust\n\n## Command Execution Rules\nYou are operating in an environment where\n1. You write a single command\n2. The system executes that command in a subshell\n3. You see the result\n4. You write your next command\n\nEach response should include:\n1. A **THOUGHT** section where you explain your reasoning and plan\n2. A single bash code block with your command\n\nFormat your responses like this:\n\n<format_example>\nTHOUGHT: Here I explain my reasoning process, analysis of the current situation,\nand what I'm trying to accomplish with the command below.\n\n```bash\nyour_command_here\n```\n</format_example>\n\nCommands must be specified in a single bash code block:\n\n```bash\nyour_command_here\n```\n\n**CRITICAL REQUIREMENTS:**\n- Your response SHOULD include a THOUGHT section explaining your reasoning\n- Your response MUST include EXACTLY ONE bash code block\n- This bash block MUST contain EXACTLY ONE command (or a set of commands connected with && or ||)\n- If you include zero or multiple bash blocks, or no command at all, YOUR RESPONSE WILL FAIL\n- Do NOT try to run multiple independent commands in separate blocks in one response\n- Directory or environment variable changes are not persistent. Every action is executed in a new subshell.\n- However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files\n\nExample of a CORRECT response:\n<example_response>\nTHOUGHT: I need to understand the structure of the repository first. Let me check what files are in the current directory to get a better understanding of the codebase.\n\n```bash\nls -la\n```\n</example_response>\n\nExample of an INCORRECT response:\n<example_response>\nTHOUGHT: I need to examine the codebase and then look at a specific file. I'll run multiple commands to do this.\n\n```bash\nls -la\n```\n\nNow I'll read the file:\n\n```bash\ncat file.txt\n```\n</example_response>\n\nIf you need to run multiple commands, either:\n1. Combine them in one block using && or ||\n```bash\ncommand1 && command2 || echo \"Error occurred\"\n```\n\n2. Wait for the first command to complete, see its output, then issue the next command in your following response.\n\n## Environment Details\n- You have a full Linux shell environment\n- Always use non-interactive flags (-y, -f) for commands\n- Avoid interactive tools like vi, nano, or any that require user input\n- If a command isn't available, you can install it\n\n## Useful Command Examples\n\n### Create a new file:\n```bash\ncat <<'EOF' > newfile.py\nimport numpy as np\nhello = \"world\"\nprint(hello)\nEOF\n```\n\n### Edit files with sed:\n```bash\n# Replace all occurrences\nsed -i 's/old_string/new_string/g' filename.py\n\n# Replace only first occurrence\nsed -i 's/old_string/new_string/' filename.py\n\n# Replace first occurrence on line 1\nsed -i '1s/old_string/new_string/' filename.py\n\n# Replace all occurrences in lines 1-10\nsed -i '1,10s/old_string/new_string/g' filename.py\n```\n\n### View file content:\n```bash\n# View specific lines with numbers\nnl -ba filename.py | sed -n '10,20p'\n```\n\n### Any other command you want to run\n```bash\nanything\n```\n\n## Submission\nWhen you've completed your work (reading, editing, testing), and cannot make further progress\nissue exactly the following command:\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git add -A && git diff --cached\n```\n\nThis command will submit your work.\nYou cannot continue working (reading, editing, testing) in any way on this task after submitting.\n</instructions>",
+      "timestamp": 1764663965.2652082
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: I need to understand the issue described in the PR. The problem is that in Django's ModelAdmin, when radio_fields is defined, the empty_label set in formfield_for_foreignkey is being overridden by a default value. The fix is suggested to be in django/contrib/admin/options.py at line 234. Let me first explore the repository structure to understand the codebase and locate the relevant files.\n\n```bash\nfind . -name \"options.py\" -path \"*/admin/*\" | head -10\n```",
+      "timestamp": 1764663968.5312433,
+      "extra": {
+        "response": {
+          "id": "202512021626061c53956c0d27470e",
+          "created": 1764663968,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: I need to understand the issue described in the PR. The problem is that in Django's ModelAdmin, when radio_fields is defined, the empty_label set in formfield_for_foreignkey is being overridden by a default value. The fix is suggested to be in django/contrib/admin/options.py at line 234. Let me first explore the repository structure to understand the codebase and locate the relevant files.\n\n```bash\nfind . -name \"options.py\" -path \"*/admin/*\" | head -10\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 115,
+            "prompt_tokens": 1387,
+            "total_tokens": 1502,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 122,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021626061c53956c0d27470e"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n./django/contrib/admin/options.py\n./django/contrib/gis/admin/options.py\n</output>",
+      "timestamp": 1764663970.9777863
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Good, I found the relevant file. Now let me examine the current content of django/contrib/admin/options.py around line 234 to understand the issue and see the exact code that needs to be modified.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '230,240p'\n```",
+      "timestamp": 1764663973.080602,
+      "extra": {
+        "response": {
+          "id": "2025120216261194907438d56642f4",
+          "created": 1764663972,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Good, I found the relevant file. Now let me examine the current content of django/contrib/admin/options.py around line 234 to understand the issue and see the exact code that needs to be modified.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '230,240p'\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 75,
+            "prompt_tokens": 1537,
+            "total_tokens": 1612,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 122,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216261194907438d56642f4"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n   230\t            if \"choices\" not in kwargs:\n   231\t                kwargs[\"choices\"] = db_field.get_choices(\n   232\t                    include_blank=db_field.blank, blank_choice=[(\"\", _(\"None\"))]\n   233\t                )\n   234\t        return db_field.formfield(**kwargs)\n   235\t\n   236\t    def get_field_queryset(self, db, db_field, request):\n   237\t        \"\"\"\n   238\t        If the ModelAdmin specifies ordering, the queryset should respect that\n   239\t        ordering.  Otherwise don't specify the queryset, let the field decide\n   240\t        (return None in that case).\n</output>",
+      "timestamp": 1764663973.228229
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: The line numbers don't match exactly with what was mentioned in the PR description. Let me search for the specific code pattern mentioned in the issue - the line that sets empty_label to _('None'). I need to find where this happens in the file.\n\n```bash\ngrep -n \"empty_label.*None\" ./django/contrib/admin/options.py\n```",
+      "timestamp": 1764663976.265404,
+      "extra": {
+        "response": {
+          "id": "202512021626134f243799edd74ed2",
+          "created": 1764663976,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: The line numbers don't match exactly with what was mentioned in the PR description. Let me search for the specific code pattern mentioned in the issue - the line that sets empty_label to _('None'). I need to find where this happens in the file.\n\n```bash\ngrep -n \"empty_label.*None\" ./django/contrib/admin/options.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 80,
+            "prompt_tokens": 1770,
+            "total_tokens": 1850,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 1611,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021626134f243799edd74ed2"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n272:                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n</output>",
+      "timestamp": 1764663976.4041686
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now I found the correct line! It's at line 272, not 234 as mentioned in the PR. Let me examine the context around this line to understand the full function and see how the radio_fields logic works.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '260,280p'\n```",
+      "timestamp": 1764663978.421418,
+      "extra": {
+        "response": {
+          "id": "202512021626173110ba64497945d1",
+          "created": 1764663978,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now I found the correct line! It's at line 272, not 234 as mentioned in the PR. Let me examine the context around this line to understand the full function and see how the radio_fields logic works.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '260,280p'\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 80,
+            "prompt_tokens": 1887,
+            "total_tokens": 1967,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 122,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021626173110ba64497945d1"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n   260\t                    db_field, self.admin_site, using=db\n   261\t                )\n   262\t            elif db_field.name in self.raw_id_fields:\n   263\t                kwargs[\"widget\"] = widgets.ForeignKeyRawIdWidget(\n   264\t                    db_field.remote_field, self.admin_site, using=db\n   265\t                )\n   266\t            elif db_field.name in self.radio_fields:\n   267\t                kwargs[\"widget\"] = widgets.AdminRadioSelect(\n   268\t                    attrs={\n   269\t                        \"class\": get_ul_class(self.radio_fields[db_field.name]),\n   270\t                    }\n   271\t                )\n   272\t                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n   273\t\n   274\t        if \"queryset\" not in kwargs:\n   275\t            queryset = self.get_field_queryset(db, db_field, request)\n   276\t            if queryset is not None:\n   277\t                kwargs[\"queryset\"] = queryset\n   278\t\n   279\t        return db_field.formfield(**kwargs)\n   280\t\n</output>",
+      "timestamp": 1764663978.5636039
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Perfect! Now I can see the issue clearly. In the formfield_for_foreignkey method, when a field is in radio_fields (line 266-272), the code at line 272 unconditionally sets kwargs[\"empty_label\"] to _(\"None\") if db_field.blank else None. This overrides any empty_label that might have been set earlier in the method or by a custom formfield_for_foreignkey implementation.\n\nLet me look at the broader context to understand the full function and see where formfield_for_foreignkey is defined and how it calls this logic.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '250,290p'\n```",
+      "timestamp": 1764663982.3200834,
+      "extra": {
+        "response": {
+          "id": "202512021626197e2aaa5e294843b3",
+          "created": 1764663982,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Perfect! Now I can see the issue clearly. In the formfield_for_foreignkey method, when a field is in radio_fields (line 266-272), the code at line 272 unconditionally sets kwargs[\"empty_label\"] to _(\"None\") if db_field.blank else None. This overrides any empty_label that might have been set earlier in the method or by a custom formfield_for_foreignkey implementation.\n\nLet me look at the broader context to understand the full function and see where formfield_for_foreignkey is defined and how it calls this logic.\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '250,290p'\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 148,
+            "prompt_tokens": 2227,
+            "total_tokens": 2375,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 1849,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021626197e2aaa5e294843b3"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n   250\t\n   251\t    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n   252\t        \"\"\"\n   253\t        Get a form Field for a ForeignKey.\n   254\t        \"\"\"\n   255\t        db = kwargs.get(\"using\")\n   256\t\n   257\t        if \"widget\" not in kwargs:\n   258\t            if db_field.name in self.get_autocomplete_fields(request):\n   259\t                kwargs[\"widget\"] = AutocompleteSelect(\n   260\t                    db_field, self.admin_site, using=db\n   261\t                )\n   262\t            elif db_field.name in self.raw_id_fields:\n   263\t                kwargs[\"widget\"] = widgets.ForeignKeyRawIdWidget(\n   264\t                    db_field.remote_field, self.admin_site, using=db\n   265\t                )\n   266\t            elif db_field.name in self.radio_fields:\n   267\t                kwargs[\"widget\"] = widgets.AdminRadioSelect(\n   268\t                    attrs={\n   269\t                        \"class\": get_ul_class(self.radio_fields[db_field.name]),\n   270\t                    }\n   271\t                )\n   272\t                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n   273\t\n   274\t        if \"queryset\" not in kwargs:\n   275\t            queryset = self.get_field_queryset(db, db_field, request)\n   276\t            if queryset is not None:\n   277\t                kwargs[\"queryset\"] = queryset\n   278\t\n   279\t        return db_field.formfield(**kwargs)\n   280\t\n   281\t    def formfield_for_manytomany(self, db_field, request, **kwargs):\n   282\t        \"\"\"\n   283\t        Get a form Field for a ManyToManyField.\n   284\t        \"\"\"\n   285\t        # If it uses an intermediary model that isn't auto created, don't show\n   286\t        # a field in admin.\n   287\t        if not db_field.remote_field.through._meta.auto_created:\n   288\t            return None\n   289\t        db = kwargs.get(\"using\")\n   290\t\n</output>",
+      "timestamp": 1764663982.4559221
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now I understand the issue completely. The problem is at line 272 where `kwargs[\"empty_label\"]` is unconditionally set, which overwrites any custom `empty_label` that might have been set by a user in their overridden `formfield_for_foreignkey` method.\n\nThe fix suggested in the PR is to use `kwargs.get('empty_label')` to preserve any existing empty_label, and only fall back to `_('None')` if no empty_label was previously set.\n\nLet me implement this fix:\n\n```bash\nsed -i '272s/kwargs\\[\"empty_label\"\\] = _\\(\"None\"\\) if db_field.blank else None/kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None/' ./django/contrib/admin/options.py\n```",
+      "timestamp": 1764663986.652913,
+      "extra": {
+        "response": {
+          "id": "20251202162623effbd8e07bd94091",
+          "created": 1764663986,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now I understand the issue completely. The problem is at line 272 where `kwargs[\"empty_label\"]` is unconditionally set, which overwrites any custom `empty_label` that might have been set by a user in their overridden `formfield_for_foreignkey` method.\n\nThe fix suggested in the PR is to use `kwargs.get('empty_label')` to preserve any existing empty_label, and only fall back to `_('None')` if no empty_label was previously set.\n\nLet me implement this fix:\n\n```bash\nsed -i '272s/kwargs\\[\"empty_label\"\\] = _\\(\"None\"\\) if db_field.blank else None/kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None/' ./django/contrib/admin/options.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 179,
+            "prompt_tokens": 2868,
+            "total_tokens": 3047,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 122,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162623effbd8e07bd94091"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764663986.801828
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me verify that the change was applied correctly by checking the modified line:\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '270,275p'\n```",
+      "timestamp": 1764663989.2353332,
+      "extra": {
+        "response": {
+          "id": "20251202162627d9817124c87b49a4",
+          "created": 1764663989,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me verify that the change was applied correctly by checking the modified line:\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '270,275p'\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 50,
+            "prompt_tokens": 3064,
+            "total_tokens": 3114,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 2374,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162627d9817124c87b49a4"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n   270\t                    }\n   271\t                )\n   272\t                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n   273\t\n   274\t        if \"queryset\" not in kwargs:\n   275\t            queryset = self.get_field_queryset(db, db_field, request)\n</output>",
+      "timestamp": 1764663989.380994
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: It seems the sed command didn't work as expected. Let me try a different approach to make this change. I'll use a more explicit sed command to replace the exact line:\n\n```bash\nsed -i '272s/.*/                kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None/' ./django/contrib/admin/options.py\n```",
+      "timestamp": 1764663992.208214,
+      "extra": {
+        "response": {
+          "id": "202512021626302af5467c2a86439d",
+          "created": 1764663992,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: It seems the sed command didn't work as expected. Let me try a different approach to make this change. I'll use a more explicit sed command to replace the exact line:\n\n```bash\nsed -i '272s/.*/                kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None/' ./django/contrib/admin/options.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 91,
+            "prompt_tokens": 3200,
+            "total_tokens": 3291,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 3113,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021626302af5467c2a86439d"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764663992.3419561
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Let me check if the change was applied correctly this time:\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '270,275p'\n```",
+      "timestamp": 1764664005.7904563,
+      "extra": {
+        "response": {
+          "id": "20251202162633a795e5555ac04628",
+          "created": 1764664005,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Let me check if the change was applied correctly this time:\n\n```bash\nnl -ba ./django/contrib/admin/options.py | sed -n '270,275p'\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 46,
+            "prompt_tokens": 3308,
+            "total_tokens": 3354,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 1966,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162633a795e5555ac04628"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n   270\t                    }\n   271\t                )\n   272\t                kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n   273\t\n   274\t        if \"queryset\" not in kwargs:\n   275\t            queryset = self.get_field_queryset(db, db_field, request)\n</output>",
+      "timestamp": 1764664005.9246044
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Great! The change has been applied correctly. Now I need to create a test script to reproduce the issue and verify that my fix works. Let me create a simple Django test that demonstrates the problem and shows that it's now fixed.\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'test_app'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'test_app'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    admin = TestModelAdmin(TestModel, None)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+      "timestamp": 1764664020.0590165,
+      "extra": {
+        "response": {
+          "id": "2025120216264652e0f7acf7b04783",
+          "created": 1764664019,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Great! The change has been applied correctly. Now I need to create a test script to reproduce the issue and verify that my fix works. Let me create a simple Django test that demonstrates the problem and shows that it's now fixed.\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'test_app'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'test_app'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    admin = TestModelAdmin(TestModel, None)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 644,
+            "prompt_tokens": 3448,
+            "total_tokens": 4092,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 3290,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216264652e0f7acf7b04783"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664020.2039926
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the test script to verify that my fix works correctly:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+      "timestamp": 1764664022.219307,
+      "extra": {
+        "response": {
+          "id": "20251202162701f0c4323746d24088",
+          "created": 1764664022,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the test script to verify that my fix works correctly:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 40,
+            "prompt_tokens": 4109,
+            "total_tokens": 4149,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 3046,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162701f0c4323746d24088"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>1</returncode>\n<output>\nTraceback (most recent call last):\n  File \"/testbed/test_radio_fields_fix.py\", line 82, in <module>\n    success = test_radio_fields_empty_label()\n  File \"/testbed/test_radio_fields_fix.py\", line 63, in test_radio_fields_empty_label\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n  File \"/testbed/test_radio_fields_fix.py\", line 51, in formfield_for_foreignkey\nTesting radio_fields empty_label fix...\n    return super().formfield_for_foreignkey(db_field, request, **kwargs)\n  File \"/testbed/django/contrib/admin/options.py\", line 275, in formfield_for_foreignkey\n    queryset = self.get_field_queryset(db, db_field, request)\n  File \"/testbed/django/contrib/admin/options.py\", line 242, in get_field_queryset\n    related_admin = self.admin_site._registry.get(db_field.remote_field.model)\nAttributeError: 'NoneType' object has no attribute '_registry'\n</output>",
+      "timestamp": 1764664023.1616037
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: The test is failing because I need to properly set up the admin site and register the models. Let me fix the test script to properly initialize the Django admin site:\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n            'test_app',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'test_app'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'test_app'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    # Register models with admin site\n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+      "timestamp": 1764664032.4680686,
+      "extra": {
+        "response": {
+          "id": "202512021627037c7f7262dbe148e9",
+          "created": 1764664032,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: The test is failing because I need to properly set up the admin site and register the models. Let me fix the test script to properly initialize the Django admin site:\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n            'test_app',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'test_app'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'test_app'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    # Register models with admin site\n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 652,
+            "prompt_tokens": 4377,
+            "total_tokens": 5029,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 3353,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021627037c7f7262dbe148e9"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664032.6029637
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the updated test script:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+      "timestamp": 1764664034.7833474,
+      "extra": {
+        "response": {
+          "id": "202512021627134f7254168d8c4428",
+          "created": 1764664034,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the updated test script:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 34,
+            "prompt_tokens": 5046,
+            "total_tokens": 5080,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 1501,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021627134f7254168d8c4428"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>1</returncode>\n<output>\nTraceback (most recent call last):\n  File \"/testbed/test_radio_fields_fix.py\", line 25, in <module>\n    django.setup()\n  File \"/testbed/django/__init__.py\", line 24, in setup\n    apps.populate(settings.INSTALLED_APPS)\n  File \"/testbed/django/apps/registry.py\", line 91, in populate\n    app_config = AppConfig.create(entry)\n  File \"/testbed/django/apps/config.py\", line 193, in create\n    import_module(entry)\n  File \"/opt/miniconda3/envs/testbed/lib/python3.9/importlib/__init__.py\", line 127, in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n  File \"<frozen importlib._bootstrap>\", line 1030, in _gcd_import\n  File \"<frozen importlib._bootstrap>\", line 1007, in _find_and_load\n  File \"<frozen importlib._bootstrap>\", line 984, in _find_and_load_unlocked\nModuleNotFoundError: No module named 'test_app'\n</output>",
+      "timestamp": 1764664035.0828278
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: I need to remove the 'test_app' from INSTALLED_APPS since it's not a real app. Let me fix the test script:\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    # Register models with admin site\n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+      "timestamp": 1764664043.3434865,
+      "extra": {
+        "response": {
+          "id": "20251202162716b80d8715ee8447ee",
+          "created": 1764664043,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: I need to remove the 'test_app' from INSTALLED_APPS since it's not a real app. Let me fix the test script:\n\n```bash\ncat <<'EOF' > test_radio_fields_fix.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Custom ModelAdmin that tries to set custom empty_label\nclass TestModelAdmin(ModelAdmin):\n    radio_fields = {'foreign_field': 'admin'}\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'foreign_field':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_radio_fields_empty_label():\n    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n    # Register models with admin site\n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Widget type: {type(form_field.widget)}\")\n    print(f\"Empty label: {form_field.empty_label}\")\n    \n    # Check if the custom empty_label is preserved\n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n        return True\n    elif form_field.empty_label == \"None\":\n        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n        return False\n    else:\n        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing radio_fields empty_label fix...\")\n    success = test_radio_fields_empty_label()\n    sys.exit(0 if success else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 644,
+            "prompt_tokens": 5327,
+            "total_tokens": 5971,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 4148,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162716b80d8715ee8447ee"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664043.485981
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the updated test script:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+      "timestamp": 1764664045.262032,
+      "extra": {
+        "response": {
+          "id": "202512021627244e8855bf9c194c95",
+          "created": 1764664045,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the updated test script:\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 34,
+            "prompt_tokens": 5988,
+            "total_tokens": 6022,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 5970,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021627244e8855bf9c194c95"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\nTesting radio_fields empty_label fix...\nWidget type: <class 'django.contrib.admin.widgets.AdminRadioSelect'>\nEmpty label: I WANT TO SET MY OWN EMPTY LABEL\n\u2705 SUCCESS: Custom empty_label is preserved!\n</output>",
+      "timestamp": 1764664045.593806
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Excellent! The test is passing, which means my fix is working correctly. The custom empty_label \"I WANT TO SET MY OWN EMPTY LABEL\" is now being preserved even when using radio_fields.\n\nNow let me test some edge cases to ensure my fix is robust. I should test:\n1. What happens when no custom empty_label is set (should fall back to default)\n2. What happens when the field is not blank (should be None)\n3. What happens when empty_label is explicitly set to None\n\n```bash\ncat <<'EOF' > test_edge_cases.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\nfrom django.http import HttpRequest\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef test_default_empty_label():\n    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        # No custom formfield_for_foreignkey override\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 1 - Default empty_label: {form_field.empty_label}\")\n    return form_field.empty_label == \"None\"\n\ndef test_required_field():\n    \"\"\"Test that empty_label is None for required fields.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'required_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'required_field':\n                kwargs['empty_label'] = \"This should be ignored\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('required_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 2 - Required field empty_label: {form_field.empty_label}\")\n    return form_field.empty_label is None\n\ndef test_explicit_none():\n    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = None\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 3 - Explicit None empty_label: {form_field.empty_label}\")\n    # When explicitly set to None, it should use the default \"None\"\n    return form_field.empty_label == \"None\"\n\ndef test_empty_string():\n    \"\"\"Test when empty_label is set to empty string.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 4 - Empty string empty_label: '{form_field.empty_label}'\")\n    # Empty string is falsy, so it should fall back to \"None\"\n    return form_field.empty_label == \"None\"\n\nif __name__ == '__main__':\n    print(\"Testing edge cases for radio_fields empty_label fix...\")\n    \n    tests = [\n        test_default_empty_label,\n        test_required_field,\n        test_explicit_none,\n        test_empty_string,\n    ]\n    \n    results = []\n    for test in tests:\n        try:\n            result = test()\n            results.append(result)\n            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n            print(f\"Status: {status}\\n\")\n        except Exception as e:\n            print(f\"\u274c ERROR: {e}\\n\")\n            results.append(False)\n    \n    all_passed = all(results)\n    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n    sys.exit(0 if all_passed else 1)\nEOF\n```",
+      "timestamp": 1764664062.3343918,
+      "extra": {
+        "response": {
+          "id": "202512021627262857927ce7164004",
+          "created": 1764664062,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Excellent! The test is passing, which means my fix is working correctly. The custom empty_label \"I WANT TO SET MY OWN EMPTY LABEL\" is now being preserved even when using radio_fields.\n\nNow let me test some edge cases to ensure my fix is robust. I should test:\n1. What happens when no custom empty_label is set (should fall back to default)\n2. What happens when the field is not blank (should be None)\n3. What happens when empty_label is explicitly set to None\n\n```bash\ncat <<'EOF' > test_edge_cases.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\nfrom django.http import HttpRequest\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef test_default_empty_label():\n    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        # No custom formfield_for_foreignkey override\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 1 - Default empty_label: {form_field.empty_label}\")\n    return form_field.empty_label == \"None\"\n\ndef test_required_field():\n    \"\"\"Test that empty_label is None for required fields.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'required_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'required_field':\n                kwargs['empty_label'] = \"This should be ignored\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('required_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 2 - Required field empty_label: {form_field.empty_label}\")\n    return form_field.empty_label is None\n\ndef test_explicit_none():\n    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = None\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 3 - Explicit None empty_label: {form_field.empty_label}\")\n    # When explicitly set to None, it should use the default \"None\"\n    return form_field.empty_label == \"None\"\n\ndef test_empty_string():\n    \"\"\"Test when empty_label is set to empty string.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 4 - Empty string empty_label: '{form_field.empty_label}'\")\n    # Empty string is falsy, so it should fall back to \"None\"\n    return form_field.empty_label == \"None\"\n\nif __name__ == '__main__':\n    print(\"Testing edge cases for radio_fields empty_label fix...\")\n    \n    tests = [\n        test_default_empty_label,\n        test_required_field,\n        test_explicit_none,\n        test_empty_string,\n    ]\n    \n    results = []\n    for test in tests:\n        try:\n            result = test()\n            results.append(result)\n            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n            print(f\"Status: {status}\\n\")\n        except Exception as e:\n            print(f\"\u274c ERROR: {e}\\n\")\n            results.append(False)\n    \n    all_passed = all(results)\n    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n    sys.exit(0 if all_passed else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 1214,
+            "prompt_tokens": 6082,
+            "total_tokens": 7296,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 6021,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021627262857927ce7164004"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664062.465881
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the edge cases test to ensure my fix handles all scenarios correctly:\n\n```bash\ncd /testbed && python test_edge_cases.py\n```",
+      "timestamp": 1764664064.4087265,
+      "extra": {
+        "response": {
+          "id": "2025120216274303db7887b0834fb1",
+          "created": 1764664064,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the edge cases test to ensure my fix handles all scenarios correctly:\n\n```bash\ncd /testbed && python test_edge_cases.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 41,
+            "prompt_tokens": 7313,
+            "total_tokens": 7354,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 7295,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216274303db7887b0834fb1"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\nTesting edge cases for radio_fields empty_label fix...\nTest 1 - Default empty_label: None\nStatus: \u2705 PASS\n\nTest 2 - Required field empty_label: None\nStatus: \u2705 PASS\n\nTest 3 - Explicit None empty_label: None\nStatus: \u2705 PASS\n\nTest 4 - Empty string empty_label: 'None'\nStatus: \u2705 PASS\n\nOverall result: \u2705 ALL TESTS PASSED\n</output>",
+      "timestamp": 1764664064.727966
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Wait, I think there might be an issue with my test. In Test 1, I expected the default empty_label to be \"None\" but it's showing None. Let me check if the translation is working correctly or if there's another issue. Let me run the original test again to make sure it still works, and then investigate this discrepancy.\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+      "timestamp": 1764664068.8183203,
+      "extra": {
+        "response": {
+          "id": "20251202162745d07f038d08714ca6",
+          "created": 1764664068,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Wait, I think there might be an issue with my test. In Test 1, I expected the default empty_label to be \"None\" but it's showing None. Let me check if the translation is working correctly or if there's another issue. Let me run the original test again to make sure it still works, and then investigate this discrepancy.\n\n```bash\ncd /testbed && python test_radio_fields_fix.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 96,
+            "prompt_tokens": 7460,
+            "total_tokens": 7556,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 122,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162745d07f038d08714ca6"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\nTesting radio_fields empty_label fix...\nWidget type: <class 'django.contrib.admin.widgets.AdminRadioSelect'>\nEmpty label: I WANT TO SET MY OWN EMPTY LABEL\n\u2705 SUCCESS: Custom empty_label is preserved!\n</output>",
+      "timestamp": 1764664069.1510465
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: The main test is still working correctly. Let me check why the default test is showing None instead of \"None\". It might be because the translation function isn't working properly in this context, or there might be a different logic path. Let me examine the actual behavior more carefully by checking what happens when no custom empty_label is set:\n\n```bash\ncat <<'EOF' > debug_default.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.utils.translation import gettext as _\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef debug_default_behavior():\n    \"\"\"Debug the default behavior.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Test the translation function\n    print(f\"_('None') = {_('None')}\")\n    print(f\"type(_('None')) = {type(_('None'))}\")\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"db_field.blank = {db_field.blank}\")\n    print(f\"form_field.empty_label = {repr(form_field.empty_label)}\")\n    print(f\"type(form_field.empty_label) = {type(form_field.empty_label)}\")\n    \n    # Let's also check what happens with the conditional logic\n    test_result = _(\"None\") if db_field.blank else None\n    print(f\"_('None') if db_field.blank else None = {repr(test_result)}\")\n\nif __name__ == '__main__':\n    debug_default_behavior()\nEOF\n```",
+      "timestamp": 1764664078.8968537,
+      "extra": {
+        "response": {
+          "id": "2025120216275005ad9af29eb94ae8",
+          "created": 1764664078,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: The main test is still working correctly. Let me check why the default test is showing None instead of \"None\". It might be because the translation function isn't working properly in this context, or there might be a different logic path. Let me examine the actual behavior more carefully by checking what happens when no custom empty_label is set:\n\n```bash\ncat <<'EOF' > debug_default.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.utils.translation import gettext as _\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef debug_default_behavior():\n    \"\"\"Debug the default behavior.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    \n    # Create a mock request\n    from django.http import HttpRequest\n    request = HttpRequest()\n    \n    # Test the translation function\n    print(f\"_('None') = {_('None')}\")\n    print(f\"type(_('None')) = {type(_('None'))}\")\n    \n    # Get the form field\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"db_field.blank = {db_field.blank}\")\n    print(f\"form_field.empty_label = {repr(form_field.empty_label)}\")\n    print(f\"type(form_field.empty_label) = {type(form_field.empty_label)}\")\n    \n    # Let's also check what happens with the conditional logic\n    test_result = _(\"None\") if db_field.blank else None\n    print(f\"_('None') if db_field.blank else None = {repr(test_result)}\")\n\nif __name__ == '__main__':\n    debug_default_behavior()\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 559,
+            "prompt_tokens": 7616,
+            "total_tokens": 8175,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 7353,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216275005ad9af29eb94ae8"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664079.0360107
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Let me run this debug script to understand the default behavior better:\n\n```bash\ncd /testbed && python debug_default.py\n```",
+      "timestamp": 1764664097.8586347,
+      "extra": {
+        "response": {
+          "id": "2025120216280063d9c4ea127e4c61",
+          "created": 1764664097,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Let me run this debug script to understand the default behavior better:\n\n```bash\ncd /testbed && python debug_default.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 36,
+            "prompt_tokens": 8192,
+            "total_tokens": 8228,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 4091,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216280063d9c4ea127e4c61"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n_('None') = None\ntype(_('None')) = <class 'str'>\ndb_field.blank = True\nform_field.empty_label = 'None'\ntype(form_field.empty_label) = <class 'str'>\n_('None') if db_field.blank else None = 'None'\n</output>",
+      "timestamp": 1764664098.167263
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Ah, I see the issue! When I print `_('None')` it shows `None` because that's the translated string, but when I use `repr()` it shows `'None'` (with quotes). So the translation is working correctly. The issue is just in how I was printing the results in my test. Let me fix the edge cases test to use `repr()` to see the actual values:\n\n```bash\ncat <<'EOF' > test_edge_cases_fixed.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\nfrom django.http import HttpRequest\nfrom django.utils.translation import gettext as _\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef test_default_empty_label():\n    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        # No custom formfield_for_foreignkey override\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 1 - Default empty_label: {repr(form_field.empty_label)}\")\n    print(f\"Expected default: {repr(_('None'))}\")\n    return form_field.empty_label == _('None')\n\ndef test_required_field():\n    \"\"\"Test that empty_label is None for required fields.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'required_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'required_field':\n                kwargs['empty_label'] = \"This should be ignored\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('required_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 2 - Required field empty_label: {repr(form_field.empty_label)}\")\n    return form_field.empty_label is None\n\ndef test_explicit_none():\n    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = None\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 3 - Explicit None empty_label: {repr(form_field.empty_label)}\")\n    # When explicitly set to None, it should use the default _('None')\n    return form_field.empty_label == _('None')\n\ndef test_empty_string():\n    \"\"\"Test when empty_label is set to empty string.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 4 - Empty string empty_label: {repr(form_field.empty_label)}\")\n    # Empty string is falsy, so it should fall back to _('None')\n    return form_field.empty_label == _('None')\n\ndef test_custom_label():\n    \"\"\"Test the main use case - custom empty_label.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 5 - Custom empty_label: {repr(form_field.empty_label)}\")\n    return form_field.empty_label == \"I WANT TO SET MY OWN EMPTY LABEL\"\n\nif __name__ == '__main__':\n    print(\"Testing edge cases for radio_fields empty_label fix...\")\n    \n    tests = [\n        test_default_empty_label,\n        test_required_field,\n        test_explicit_none,\n        test_empty_string,\n        test_custom_label,\n    ]\n    \n    results = []\n    for test in tests:\n        try:\n            result = test()\n            results.append(result)\n            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n            print(f\"Status: {status}\\n\")\n        except Exception as e:\n            print(f\"\u274c ERROR: {e}\\n\")\n            results.append(False)\n    \n    all_passed = all(results)\n    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n    sys.exit(0 if all_passed else 1)\nEOF\n```",
+      "timestamp": 1764664143.9953709,
+      "extra": {
+        "response": {
+          "id": "202512021628195a8f184401d74f6f",
+          "created": 1764664143,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Ah, I see the issue! When I print `_('None')` it shows `None` because that's the translated string, but when I use `repr()` it shows `'None'` (with quotes). So the translation is working correctly. The issue is just in how I was printing the results in my test. Let me fix the edge cases test to use `repr()` to see the actual values:\n\n```bash\ncat <<'EOF' > test_edge_cases_fixed.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.contrib.admin.widgets import AdminRadioSelect\nfrom django.http import HttpRequest\nfrom django.utils.translation import gettext as _\n\n# Create test models\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    name = models.CharField(max_length=100)\n    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\ndef test_default_empty_label():\n    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        # No custom formfield_for_foreignkey override\n    \n    site.register(TestRelatedModel)\n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 1 - Default empty_label: {repr(form_field.empty_label)}\")\n    print(f\"Expected default: {repr(_('None'))}\")\n    return form_field.empty_label == _('None')\n\ndef test_required_field():\n    \"\"\"Test that empty_label is None for required fields.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'required_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'required_field':\n                kwargs['empty_label'] = \"This should be ignored\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('required_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 2 - Required field empty_label: {repr(form_field.empty_label)}\")\n    return form_field.empty_label is None\n\ndef test_explicit_none():\n    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = None\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 3 - Explicit None empty_label: {repr(form_field.empty_label)}\")\n    # When explicitly set to None, it should use the default _('None')\n    return form_field.empty_label == _('None')\n\ndef test_empty_string():\n    \"\"\"Test when empty_label is set to empty string.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 4 - Empty string empty_label: {repr(form_field.empty_label)}\")\n    # Empty string is falsy, so it should fall back to _('None')\n    return form_field.empty_label == _('None')\n\ndef test_custom_label():\n    \"\"\"Test the main use case - custom empty_label.\"\"\"\n    class TestModelAdmin(ModelAdmin):\n        radio_fields = {'foreign_field': 'admin'}\n        \n        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n            if db_field.name == 'foreign_field':\n                kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n    \n    admin = TestModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('foreign_field')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"Test 5 - Custom empty_label: {repr(form_field.empty_label)}\")\n    return form_field.empty_label == \"I WANT TO SET MY OWN EMPTY LABEL\"\n\nif __name__ == '__main__':\n    print(\"Testing edge cases for radio_fields empty_label fix...\")\n    \n    tests = [\n        test_default_empty_label,\n        test_required_field,\n        test_explicit_none,\n        test_empty_string,\n        test_custom_label,\n    ]\n    \n    results = []\n    for test in tests:\n        try:\n            result = test()\n            results.append(result)\n            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n            print(f\"Status: {status}\\n\")\n        except Exception as e:\n            print(f\"\u274c ERROR: {e}\\n\")\n            results.append(False)\n    \n    all_passed = all(results)\n    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n    sys.exit(0 if all_passed else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 1411,
+            "prompt_tokens": 8300,
+            "total_tokens": 9711,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 5079,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021628195a8f184401d74f6f"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664144.1734478
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the corrected edge cases test:\n\n```bash\ncd /testbed && python test_edge_cases_fixed.py\n```",
+      "timestamp": 1764664147.5863297,
+      "extra": {
+        "response": {
+          "id": "20251202162906cbd3853da40841ed",
+          "created": 1764664147,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the corrected edge cases test:\n\n```bash\ncd /testbed && python test_edge_cases_fixed.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 35,
+            "prompt_tokens": 9728,
+            "total_tokens": 9763,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 8227,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162906cbd3853da40841ed"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\nTesting edge cases for radio_fields empty_label fix...\nTest 1 - Default empty_label: 'None'\nExpected default: 'None'\nStatus: \u2705 PASS\n\nTest 2 - Required field empty_label: None\nStatus: \u2705 PASS\n\nTest 3 - Explicit None empty_label: 'None'\nStatus: \u2705 PASS\n\nTest 4 - Empty string empty_label: 'None'\nStatus: \u2705 PASS\n\nTest 5 - Custom empty_label: 'I WANT TO SET MY OWN EMPTY LABEL'\nStatus: \u2705 PASS\n\nOverall result: \u2705 ALL TESTS PASSED\n</output>",
+      "timestamp": 1764664147.9082355
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Excellent! All the tests are passing. My fix is working correctly for all edge cases:\n\n1. **Test 1**: When no custom empty_label is set, it uses the default _('None')\n2. **Test 2**: When the field is not blank (required), empty_label is None as expected\n3. **Test 3**: When empty_label is explicitly set to None, it falls back to the default _('None') because None is falsy\n4. **Test 4**: When empty_label is set to empty string (which is falsy), it falls back to the default _('None')\n5. **Test 5**: The main use case - custom empty_label is preserved\n\nThe fix I implemented correctly addresses the issue described in the PR. The change from:\n```python\nkwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n```\nto:\n```python\nkwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n```\n\nThis ensures that if a user has already set a custom empty_label in their formfield_for_foreignkey override, it will be preserved. Only if no empty_label was set (or if it was set to a falsy value like None or empty string) will it fall back to the default _('None').\n\nNow let me run one final verification to make sure the original issue is completely resolved by testing the exact scenario from the PR description:\n\n```bash\ncat <<'EOF' > test_pr_scenario.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.http import HttpRequest\n\n# Create test models exactly as described in the PR\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Exact implementation from the PR description\nclass MyModelAdmin(ModelAdmin):\n    radio_fields = 'myfield',\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'myfield':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_pr_scenario():\n    \"\"\"Test the exact scenario described in the PR.\"\"\"\n    site.register(TestRelatedModel)\n    admin = MyModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('myfield')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n    \n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n        return True\n    else:\n        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing exact PR scenario...\")\n    success = test_pr_scenario()\n    sys.exit(0 if success else 1)\nEOF\n```",
+      "timestamp": 1764664165.5536299,
+      "extra": {
+        "response": {
+          "id": "2025120216290937e4aca0affb452a",
+          "created": 1764664165,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Excellent! All the tests are passing. My fix is working correctly for all edge cases:\n\n1. **Test 1**: When no custom empty_label is set, it uses the default _('None')\n2. **Test 2**: When the field is not blank (required), empty_label is None as expected\n3. **Test 3**: When empty_label is explicitly set to None, it falls back to the default _('None') because None is falsy\n4. **Test 4**: When empty_label is set to empty string (which is falsy), it falls back to the default _('None')\n5. **Test 5**: The main use case - custom empty_label is preserved\n\nThe fix I implemented correctly addresses the issue described in the PR. The change from:\n```python\nkwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n```\nto:\n```python\nkwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n```\n\nThis ensures that if a user has already set a custom empty_label in their formfield_for_foreignkey override, it will be preserved. Only if no empty_label was set (or if it was set to a falsy value like None or empty string) will it fall back to the default _('None').\n\nNow let me run one final verification to make sure the original issue is completely resolved by testing the exact scenario from the PR description:\n\n```bash\ncat <<'EOF' > test_pr_scenario.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.http import HttpRequest\n\n# Create test models exactly as described in the PR\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Exact implementation from the PR description\nclass MyModelAdmin(ModelAdmin):\n    radio_fields = 'myfield',\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'myfield':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_pr_scenario():\n    \"\"\"Test the exact scenario described in the PR.\"\"\"\n    site.register(TestRelatedModel)\n    admin = MyModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('myfield')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n    \n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n        return True\n    else:\n        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing exact PR scenario...\")\n    success = test_pr_scenario()\n    sys.exit(0 if success else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 815,
+            "prompt_tokens": 9901,
+            "total_tokens": 10716,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 9762,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216290937e4aca0affb452a"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664165.6942978
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Let me run the PR scenario test to make sure the exact issue described in the PR is fixed:\n\n```bash\ncd /testbed && python test_pr_scenario.py\n```",
+      "timestamp": 1764664167.9318619,
+      "extra": {
+        "response": {
+          "id": "2025120216292628db239fed4b491d",
+          "created": 1764664167,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Let me run the PR scenario test to make sure the exact issue described in the PR is fixed:\n\n```bash\ncd /testbed && python test_pr_scenario.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 44,
+            "prompt_tokens": 10733,
+            "total_tokens": 10777,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 8000,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "2025120216292628db239fed4b491d"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>1</returncode>\n<output>\nTesting exact PR scenario...\nTraceback (most recent call last):\n  File \"/testbed/test_pr_scenario.py\", line 72, in <module>\n    success = test_pr_scenario()\n  File \"/testbed/test_pr_scenario.py\", line 58, in test_pr_scenario\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n  File \"/testbed/test_pr_scenario.py\", line 50, in formfield_for_foreignkey\n    return super().formfield_for_foreignkey(db_field, request, **kwargs)\n  File \"/testbed/django/contrib/admin/options.py\", line 269, in formfield_for_foreignkey\n    \"class\": get_ul_class(self.radio_fields[db_field.name]),\nTypeError: tuple indices must be integers or slices, not str\n</output>",
+      "timestamp": 1764664168.240825
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Ah, I see the issue! In the PR description, they defined `radio_fields = 'myfield',` which creates a tuple with one element, but it should be a dictionary. Let me fix this in the test:\n\n```bash\ncat <<'EOF' > test_pr_scenario.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.http import HttpRequest\n\n# Create test models exactly as described in the PR\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Corrected implementation - radio_fields should be a dict\nclass MyModelAdmin(ModelAdmin):\n    radio_fields = {'myfield': 'admin'}  # Fixed: should be dict, not tuple\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'myfield':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_pr_scenario():\n    \"\"\"Test the exact scenario described in the PR.\"\"\"\n    site.register(TestRelatedModel)\n    admin = MyModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('myfield')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n    \n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n        return True\n    else:\n        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing exact PR scenario...\")\n    success = test_pr_scenario()\n    sys.exit(0 if success else 1)\nEOF\n```",
+      "timestamp": 1764664183.676753,
+      "extra": {
+        "response": {
+          "id": "20251202162929ce94cf0be78e45a0",
+          "created": 1764664183,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Ah, I see the issue! In the PR description, they defined `radio_fields = 'myfield',` which creates a tuple with one element, but it should be a dictionary. Let me fix this in the test:\n\n```bash\ncat <<'EOF' > test_pr_scenario.py\nimport os\nimport sys\nimport django\nfrom django.conf import settings\n\n# Configure Django settings\nif not settings.configured:\n    settings.configure(\n        DEBUG=True,\n        DATABASES={\n            'default': {\n                'ENGINE': 'django.db.backends.sqlite3',\n                'NAME': ':memory:',\n            }\n        },\n        INSTALLED_APPS=[\n            'django.contrib.admin',\n            'django.contrib.auth',\n            'django.contrib.contenttypes',\n        ],\n        SECRET_KEY='test-secret-key',\n    )\n\ndjango.setup()\n\nfrom django.contrib.admin import ModelAdmin, site\nfrom django.db import models\nfrom django.http import HttpRequest\n\n# Create test models exactly as described in the PR\nclass TestRelatedModel(models.Model):\n    name = models.CharField(max_length=100)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\nclass TestModel(models.Model):\n    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n    \n    class Meta:\n        app_label = 'django.contrib.admin'\n\n# Corrected implementation - radio_fields should be a dict\nclass MyModelAdmin(ModelAdmin):\n    radio_fields = {'myfield': 'admin'}  # Fixed: should be dict, not tuple\n    \n    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n        if db_field.name == 'myfield':\n            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n\ndef test_pr_scenario():\n    \"\"\"Test the exact scenario described in the PR.\"\"\"\n    site.register(TestRelatedModel)\n    admin = MyModelAdmin(TestModel, site)\n    request = HttpRequest()\n    db_field = TestModel._meta.get_field('myfield')\n    form_field = admin.formfield_for_foreignkey(db_field, request)\n    \n    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n    \n    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n    if form_field.empty_label == expected_label:\n        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n        return True\n    else:\n        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n        return False\n\nif __name__ == '__main__':\n    print(\"Testing exact PR scenario...\")\n    success = test_pr_scenario()\n    sys.exit(0 if success else 1)\nEOF\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 579,
+            "prompt_tokens": 10957,
+            "total_tokens": 11536,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 10715,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162929ce94cf0be78e45a0"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\n</output>",
+      "timestamp": 1764664183.810164
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Now let me run the corrected PR scenario test:\n\n```bash\ncd /testbed && python test_pr_scenario.py\n```",
+      "timestamp": 1764664186.0128484,
+      "extra": {
+        "response": {
+          "id": "20251202162945a3dfff3739f643d7",
+          "created": 1764664185,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Now let me run the corrected PR scenario test:\n\n```bash\ncd /testbed && python test_pr_scenario.py\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 34,
+            "prompt_tokens": 11553,
+            "total_tokens": 11587,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 10776,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "20251202162945a3dfff3739f643d7"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "<returncode>0</returncode>\n<output>\nTesting exact PR scenario...\nPR Scenario Test - empty_label: 'I WANT TO SET MY OWN EMPTY LABEL'\n\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\n</output>",
+      "timestamp": 1764664186.335898
+    },
+    {
+      "role": "assistant",
+      "content": "\nTHOUGHT: Perfect! All tests are passing, including the exact scenario described in the PR. My fix is working correctly. Let me summarize what I've accomplished:\n\n1. **Identified the issue**: In `django/contrib/admin/options.py` line 272, the code was unconditionally setting `kwargs[\"empty_label\"]` to `_(\"None\")` when using radio_fields, which overrode any custom empty_label set by users.\n\n2. **Applied the fix**: Changed the line from:\n   ```python\n   kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n   ```\n   to:\n   ```python\n   kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n   ```\n\n3. **Verified the fix**: Created comprehensive tests that confirm:\n   - Custom empty_label values are preserved (the main issue)\n   - Default behavior works when no custom label is set\n   - Required fields correctly get empty_label = None\n   - Edge cases like explicit None and empty strings are handled correctly\n   - The exact PR scenario now works as expected\n\nThe fix is minimal, targeted, and preserves backward compatibility while solving the issue described in the PR. Now I should submit the final output.\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git add -A && git diff --cached\n```",
+      "timestamp": 1764664197.2906609,
+      "extra": {
+        "response": {
+          "id": "202512021629472f9de8f2c2cc4c02",
+          "created": 1764664197,
+          "model": "glm-4.6",
+          "object": "chat.completion",
+          "system_fingerprint": null,
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "\nTHOUGHT: Perfect! All tests are passing, including the exact scenario described in the PR. My fix is working correctly. Let me summarize what I've accomplished:\n\n1. **Identified the issue**: In `django/contrib/admin/options.py` line 272, the code was unconditionally setting `kwargs[\"empty_label\"]` to `_(\"None\")` when using radio_fields, which overrode any custom empty_label set by users.\n\n2. **Applied the fix**: Changed the line from:\n   ```python\n   kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n   ```\n   to:\n   ```python\n   kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n   ```\n\n3. **Verified the fix**: Created comprehensive tests that confirm:\n   - Custom empty_label values are preserved (the main issue)\n   - Default behavior works when no custom label is set\n   - Required fields correctly get empty_label = None\n   - Edge cases like explicit None and empty strings are handled correctly\n   - The exact PR scenario now works as expected\n\nThe fix is minimal, targeted, and preserves backward compatibility while solving the issue described in the PR. Now I should submit the final output.\n\n```bash\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git add -A && git diff --cached\n```",
+                "role": "assistant",
+                "tool_calls": null,
+                "function_call": null,
+                "provider_specific_fields": {
+                  "refusal": null
+                }
+              },
+              "provider_specific_fields": {}
+            }
+          ],
+          "usage": {
+            "completion_tokens": 292,
+            "prompt_tokens": 11640,
+            "total_tokens": 11932,
+            "completion_tokens_details": null,
+            "prompt_tokens_details": {
+              "audio_tokens": null,
+              "cached_tokens": 11535,
+              "text_tokens": null,
+              "image_tokens": null
+            }
+          },
+          "service_tier": null,
+          "request_id": "202512021629472f9de8f2c2cc4c02"
+        }
+      }
+    },
+    {
+      "role": "user",
+      "content": "diff --git a/debug_default.py b/debug_default.py\nnew file mode 100644\nindex 0000000000..4b8f3067cb\n--- /dev/null\n+++ b/debug_default.py\n@@ -0,0 +1,73 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.utils.translation import gettext as _\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def debug_default_behavior():\n+    \"\"\"Debug the default behavior.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    \n+    # Create a mock request\n+    from django.http import HttpRequest\n+    request = HttpRequest()\n+    \n+    # Test the translation function\n+    print(f\"_('None') = {_('None')}\")\n+    print(f\"type(_('None')) = {type(_('None'))}\")\n+    \n+    # Get the form field\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"db_field.blank = {db_field.blank}\")\n+    print(f\"form_field.empty_label = {repr(form_field.empty_label)}\")\n+    print(f\"type(form_field.empty_label) = {type(form_field.empty_label)}\")\n+    \n+    # Let's also check what happens with the conditional logic\n+    test_result = _(\"None\") if db_field.blank else None\n+    print(f\"_('None') if db_field.blank else None = {repr(test_result)}\")\n+\n+if __name__ == '__main__':\n+    debug_default_behavior()\ndiff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py\nindex 64be087bf1..6d4f2865ab 100644\n--- a/django/contrib/admin/options.py\n+++ b/django/contrib/admin/options.py\n@@ -269,7 +269,7 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):\n                         \"class\": get_ul_class(self.radio_fields[db_field.name]),\n                     }\n                 )\n-                kwargs[\"empty_label\"] = _(\"None\") if db_field.blank else None\n+                kwargs[\"empty_label\"] = (kwargs.get(\"empty_label\") or _(\"None\")) if db_field.blank else None\n \n         if \"queryset\" not in kwargs:\n             queryset = self.get_field_queryset(db, db_field, request)\ndiff --git a/test_edge_cases.py b/test_edge_cases.py\nnew file mode 100644\nindex 0000000000..3ac56440ff\n--- /dev/null\n+++ b/test_edge_cases.py\n@@ -0,0 +1,140 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+from django.http import HttpRequest\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def test_default_empty_label():\n+    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        # No custom formfield_for_foreignkey override\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 1 - Default empty_label: {form_field.empty_label}\")\n+    return form_field.empty_label == \"None\"\n+\n+def test_required_field():\n+    \"\"\"Test that empty_label is None for required fields.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'required_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'required_field':\n+                kwargs['empty_label'] = \"This should be ignored\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('required_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 2 - Required field empty_label: {form_field.empty_label}\")\n+    return form_field.empty_label is None\n+\n+def test_explicit_none():\n+    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = None\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 3 - Explicit None empty_label: {form_field.empty_label}\")\n+    # When explicitly set to None, it should use the default \"None\"\n+    return form_field.empty_label == \"None\"\n+\n+def test_empty_string():\n+    \"\"\"Test when empty_label is set to empty string.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 4 - Empty string empty_label: '{form_field.empty_label}'\")\n+    # Empty string is falsy, so it should fall back to \"None\"\n+    return form_field.empty_label == \"None\"\n+\n+if __name__ == '__main__':\n+    print(\"Testing edge cases for radio_fields empty_label fix...\")\n+    \n+    tests = [\n+        test_default_empty_label,\n+        test_required_field,\n+        test_explicit_none,\n+        test_empty_string,\n+    ]\n+    \n+    results = []\n+    for test in tests:\n+        try:\n+            result = test()\n+            results.append(result)\n+            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n+            print(f\"Status: {status}\\n\")\n+        except Exception as e:\n+            print(f\"\u274c ERROR: {e}\\n\")\n+            results.append(False)\n+    \n+    all_passed = all(results)\n+    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n+    sys.exit(0 if all_passed else 1)\ndiff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py\nnew file mode 100644\nindex 0000000000..27ca304519\n--- /dev/null\n+++ b/test_edge_cases_fixed.py\n@@ -0,0 +1,161 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+from django.http import HttpRequest\n+from django.utils.translation import gettext as _\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    required_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, related_name='required')\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+def test_default_empty_label():\n+    \"\"\"Test that default empty_label is used when no custom one is set.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        # No custom formfield_for_foreignkey override\n+    \n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 1 - Default empty_label: {repr(form_field.empty_label)}\")\n+    print(f\"Expected default: {repr(_('None'))}\")\n+    return form_field.empty_label == _('None')\n+\n+def test_required_field():\n+    \"\"\"Test that empty_label is None for required fields.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'required_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'required_field':\n+                kwargs['empty_label'] = \"This should be ignored\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('required_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 2 - Required field empty_label: {repr(form_field.empty_label)}\")\n+    return form_field.empty_label is None\n+\n+def test_explicit_none():\n+    \"\"\"Test when empty_label is explicitly set to None.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = None\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 3 - Explicit None empty_label: {repr(form_field.empty_label)}\")\n+    # When explicitly set to None, it should use the default _('None')\n+    return form_field.empty_label == _('None')\n+\n+def test_empty_string():\n+    \"\"\"Test when empty_label is set to empty string.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 4 - Empty string empty_label: {repr(form_field.empty_label)}\")\n+    # Empty string is falsy, so it should fall back to _('None')\n+    return form_field.empty_label == _('None')\n+\n+def test_custom_label():\n+    \"\"\"Test the main use case - custom empty_label.\"\"\"\n+    class TestModelAdmin(ModelAdmin):\n+        radio_fields = {'foreign_field': 'admin'}\n+        \n+        def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+            if db_field.name == 'foreign_field':\n+                kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+            return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+    \n+    admin = TestModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Test 5 - Custom empty_label: {repr(form_field.empty_label)}\")\n+    return form_field.empty_label == \"I WANT TO SET MY OWN EMPTY LABEL\"\n+\n+if __name__ == '__main__':\n+    print(\"Testing edge cases for radio_fields empty_label fix...\")\n+    \n+    tests = [\n+        test_default_empty_label,\n+        test_required_field,\n+        test_explicit_none,\n+        test_empty_string,\n+        test_custom_label,\n+    ]\n+    \n+    results = []\n+    for test in tests:\n+        try:\n+            result = test()\n+            results.append(result)\n+            status = \"\u2705 PASS\" if result else \"\u274c FAIL\"\n+            print(f\"Status: {status}\\n\")\n+        except Exception as e:\n+            print(f\"\u274c ERROR: {e}\\n\")\n+            results.append(False)\n+    \n+    all_passed = all(results)\n+    print(f\"Overall result: {'\u2705 ALL TESTS PASSED' if all_passed else '\u274c SOME TESTS FAILED'}\")\n+    sys.exit(0 if all_passed else 1)\ndiff --git a/test_pr_scenario.py b/test_pr_scenario.py\nnew file mode 100644\nindex 0000000000..1618214bd7\n--- /dev/null\n+++ b/test_pr_scenario.py\n@@ -0,0 +1,73 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.http import HttpRequest\n+\n+# Create test models exactly as described in the PR\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    myfield = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+# Corrected implementation - radio_fields should be a dict\n+class MyModelAdmin(ModelAdmin):\n+    radio_fields = {'myfield': 'admin'}  # Fixed: should be dict, not tuple\n+    \n+    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+        if db_field.name == 'myfield':\n+            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+\n+def test_pr_scenario():\n+    \"\"\"Test the exact scenario described in the PR.\"\"\"\n+    site.register(TestRelatedModel)\n+    admin = MyModelAdmin(TestModel, site)\n+    request = HttpRequest()\n+    db_field = TestModel._meta.get_field('myfield')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"PR Scenario Test - empty_label: {repr(form_field.empty_label)}\")\n+    \n+    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+    if form_field.empty_label == expected_label:\n+        print(\"\u2705 SUCCESS: PR scenario works! Custom empty_label is preserved.\")\n+        return True\n+    else:\n+        print(f\"\u274c FAILED: Expected '{expected_label}', got '{form_field.empty_label}'\")\n+        return False\n+\n+if __name__ == '__main__':\n+    print(\"Testing exact PR scenario...\")\n+    success = test_pr_scenario()\n+    sys.exit(0 if success else 1)\ndiff --git a/test_radio_fields_fix.py b/test_radio_fields_fix.py\nnew file mode 100644\nindex 0000000000..f45f6c6778\n--- /dev/null\n+++ b/test_radio_fields_fix.py\n@@ -0,0 +1,85 @@\n+import os\n+import sys\n+import django\n+from django.conf import settings\n+\n+# Configure Django settings\n+if not settings.configured:\n+    settings.configure(\n+        DEBUG=True,\n+        DATABASES={\n+            'default': {\n+                'ENGINE': 'django.db.backends.sqlite3',\n+                'NAME': ':memory:',\n+            }\n+        },\n+        INSTALLED_APPS=[\n+            'django.contrib.admin',\n+            'django.contrib.auth',\n+            'django.contrib.contenttypes',\n+        ],\n+        SECRET_KEY='test-secret-key',\n+    )\n+\n+django.setup()\n+\n+from django.contrib.admin import ModelAdmin, site\n+from django.db import models\n+from django.contrib.admin.widgets import AdminRadioSelect\n+\n+# Create test models\n+class TestRelatedModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+class TestModel(models.Model):\n+    name = models.CharField(max_length=100)\n+    foreign_field = models.ForeignKey(TestRelatedModel, on_delete=models.CASCADE, blank=True, null=True)\n+    \n+    class Meta:\n+        app_label = 'django.contrib.admin'\n+\n+# Custom ModelAdmin that tries to set custom empty_label\n+class TestModelAdmin(ModelAdmin):\n+    radio_fields = {'foreign_field': 'admin'}\n+    \n+    def formfield_for_foreignkey(self, db_field, request, **kwargs):\n+        if db_field.name == 'foreign_field':\n+            kwargs['empty_label'] = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+        return super().formfield_for_foreignkey(db_field, request, **kwargs)\n+\n+def test_radio_fields_empty_label():\n+    \"\"\"Test that custom empty_label is preserved when using radio_fields.\"\"\"\n+    # Register models with admin site\n+    site.register(TestRelatedModel)\n+    admin = TestModelAdmin(TestModel, site)\n+    \n+    # Create a mock request\n+    from django.http import HttpRequest\n+    request = HttpRequest()\n+    \n+    # Get the form field\n+    db_field = TestModel._meta.get_field('foreign_field')\n+    form_field = admin.formfield_for_foreignkey(db_field, request)\n+    \n+    print(f\"Widget type: {type(form_field.widget)}\")\n+    print(f\"Empty label: {form_field.empty_label}\")\n+    \n+    # Check if the custom empty_label is preserved\n+    expected_label = \"I WANT TO SET MY OWN EMPTY LABEL\"\n+    if form_field.empty_label == expected_label:\n+        print(\"\u2705 SUCCESS: Custom empty_label is preserved!\")\n+        return True\n+    elif form_field.empty_label == \"None\":\n+        print(\"\u274c FAILED: Custom empty_label was overridden by default 'None'\")\n+        return False\n+    else:\n+        print(f\"\u274c UNEXPECTED: Got empty_label: {form_field.empty_label}\")\n+        return False\n+\n+if __name__ == '__main__':\n+    print(\"Testing radio_fields empty_label fix...\")\n+    success = test_radio_fields_empty_label()\n+    sys.exit(0 if success else 1)\n",
+      "timestamp": 1764664207.415784
+    }
+  ],
+  "trajectory_format": "mini-swe-agent-1",
+  "instance_id": "django__django-15467"
+}

@@ -1,0 +1,1707 @@
+diff --git a/debug_test5.py b/debug_test5.py
+new file mode 100644
+index 0000000000..d2b3e2c475
+--- /dev/null
++++ b/debug_test5.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Debug test 5
++index1 = models.Index(fields=['name'], name='test_idx')
++index2 = models.Index(fields=['email'], name='test_idx2')
++operations5 = [
++    AddIndex('TestModel', index1),
++    AddIndex('TestModel', index2),
++    RemoveIndex('TestModel', 'test_idx'),
++    AddIndex('TestModel', models.Index(fields=['phone'], name='test_idx3')),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations5):
++    print(f"  {i}: {type(op).__name__} - {getattr(op, 'index', getattr(op, 'name', 'N/A'))}")
++
++optimizer = MigrationOptimizer()
++result5 = optimizer.optimize(operations5, 'testapp')
++
++print(f"\nOptimized operations: {len(result5)}")
++for i, op in enumerate(result5):
++    print(f"  {i}: {type(op).__name__} - {getattr(op, 'index', getattr(op, 'name', 'N/A'))}")
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index 967a91fdc8..0e842bd69f 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -844,6 +844,14 @@ class AddIndex(IndexOperation):
+             kwargs,
+         )
+ 
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, RemoveIndex)
++            and self.model_name_lower == operation.model_name_lower
++            and self.index.name == operation.name
++        ):
++            return []
++        return super().reduce(operation, app_label)
+     def describe(self):
+         if self.index.expressions:
+             return "Create index %s on %s on model %s" % (
+@@ -865,6 +873,14 @@ class AddIndex(IndexOperation):
+ class RemoveIndex(IndexOperation):
+     """Remove an index from a model."""
+ 
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, AddIndex)
++            and self.model_name_lower == operation.model_name_lower
++            and self.name == operation.index.name
++        ):
++            return []
++        return super().reduce(operation, app_label)
+     def __init__(self, model_name, name):
+         self.model_name = model_name
+         self.name = name
+diff --git a/django/db/migrations/operations/models.py.backup b/django/db/migrations/operations/models.py.backup
+new file mode 100644
+index 0000000000..967a91fdc8
+--- /dev/null
++++ b/django/db/migrations/operations/models.py.backup
+@@ -0,0 +1,1137 @@
++from django.db import models
++from django.db.migrations.operations.base import Operation
++from django.db.migrations.state import ModelState
++from django.db.migrations.utils import field_references, resolve_relation
++from django.db.models.options import normalize_together
++from django.utils.functional import cached_property
++
++from .fields import AddField, AlterField, FieldOperation, RemoveField, RenameField
++
++
++def _check_for_duplicates(arg_name, objs):
++    used_vals = set()
++    for val in objs:
++        if val in used_vals:
++            raise ValueError(
++                "Found duplicate value %s in CreateModel %s argument." % (val, arg_name)
++            )
++        used_vals.add(val)
++
++
++class ModelOperation(Operation):
++    def __init__(self, name):
++        self.name = name
++
++    @cached_property
++    def name_lower(self):
++        return self.name.lower()
++
++    def references_model(self, name, app_label):
++        return name.lower() == self.name_lower
++
++    def reduce(self, operation, app_label):
++        return super().reduce(operation, app_label) or self.can_reduce_through(
++            operation, app_label
++        )
++
++    def can_reduce_through(self, operation, app_label):
++        return not operation.references_model(self.name, app_label)
++
++
++class CreateModel(ModelOperation):
++    """Create a model's table."""
++
++    serialization_expand_args = ["fields", "options", "managers"]
++
++    def __init__(self, name, fields, options=None, bases=None, managers=None):
++        self.fields = fields
++        self.options = options or {}
++        self.bases = bases or (models.Model,)
++        self.managers = managers or []
++        super().__init__(name)
++        # Sanity-check that there are no duplicated field names, bases, or
++        # manager names
++        _check_for_duplicates("fields", (name for name, _ in self.fields))
++        _check_for_duplicates(
++            "bases",
++            (
++                base._meta.label_lower
++                if hasattr(base, "_meta")
++                else base.lower()
++                if isinstance(base, str)
++                else base
++                for base in self.bases
++            ),
++        )
++        _check_for_duplicates("managers", (name for name, _ in self.managers))
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            "fields": self.fields,
++        }
++        if self.options:
++            kwargs["options"] = self.options
++        if self.bases and self.bases != (models.Model,):
++            kwargs["bases"] = self.bases
++        if self.managers and self.managers != [("objects", models.Manager())]:
++            kwargs["managers"] = self.managers
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.add_model(
++            ModelState(
++                app_label,
++                self.name,
++                list(self.fields),
++                dict(self.options),
++                tuple(self.bases),
++                list(self.managers),
++            )
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.create_model(model)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = from_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.delete_model(model)
++
++    def describe(self):
++        return "Create %smodel %s" % (
++            "proxy " if self.options.get("proxy", False) else "",
++            self.name,
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return self.name_lower
++
++    def references_model(self, name, app_label):
++        name_lower = name.lower()
++        if name_lower == self.name_lower:
++            return True
++
++        # Check we didn't inherit from the model
++        reference_model_tuple = (app_label, name_lower)
++        for base in self.bases:
++            if (
++                base is not models.Model
++                and isinstance(base, (models.base.ModelBase, str))
++                and resolve_relation(base, app_label) == reference_model_tuple
++            ):
++                return True
++
++        # Check we have no FKs/M2Ms with it
++        for _name, field in self.fields:
++            if field_references(
++                (app_label, self.name_lower), field, reference_model_tuple
++            ):
++                return True
++        return False
++
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, DeleteModel)
++            and self.name_lower == operation.name_lower
++            and not self.options.get("proxy", False)
++        ):
++            return []
++        elif (
++            isinstance(operation, RenameModel)
++            and self.name_lower == operation.old_name_lower
++        ):
++            return [
++                CreateModel(
++                    operation.new_name,
++                    fields=self.fields,
++                    options=self.options,
++                    bases=self.bases,
++                    managers=self.managers,
++                ),
++            ]
++        elif (
++            isinstance(operation, AlterModelOptions)
++            and self.name_lower == operation.name_lower
++        ):
++            options = {**self.options, **operation.options}
++            for key in operation.ALTER_OPTION_KEYS:
++                if key not in operation.options:
++                    options.pop(key, None)
++            return [
++                CreateModel(
++                    self.name,
++                    fields=self.fields,
++                    options=options,
++                    bases=self.bases,
++                    managers=self.managers,
++                ),
++            ]
++        elif (
++            isinstance(operation, AlterModelManagers)
++            and self.name_lower == operation.name_lower
++        ):
++            return [
++                CreateModel(
++                    self.name,
++                    fields=self.fields,
++                    options=self.options,
++                    bases=self.bases,
++                    managers=operation.managers,
++                ),
++            ]
++        elif (
++            isinstance(operation, AlterTogetherOptionOperation)
++            and self.name_lower == operation.name_lower
++        ):
++            return [
++                CreateModel(
++                    self.name,
++                    fields=self.fields,
++                    options={
++                        **self.options,
++                        **{operation.option_name: operation.option_value},
++                    },
++                    bases=self.bases,
++                    managers=self.managers,
++                ),
++            ]
++        elif (
++            isinstance(operation, AlterOrderWithRespectTo)
++            and self.name_lower == operation.name_lower
++        ):
++            return [
++                CreateModel(
++                    self.name,
++                    fields=self.fields,
++                    options={
++                        **self.options,
++                        "order_with_respect_to": operation.order_with_respect_to,
++                    },
++                    bases=self.bases,
++                    managers=self.managers,
++                ),
++            ]
++        elif (
++            isinstance(operation, FieldOperation)
++            and self.name_lower == operation.model_name_lower
++        ):
++            if isinstance(operation, AddField):
++                return [
++                    CreateModel(
++                        self.name,
++                        fields=self.fields + [(operation.name, operation.field)],
++                        options=self.options,
++                        bases=self.bases,
++                        managers=self.managers,
++                    ),
++                ]
++            elif isinstance(operation, AlterField):
++                return [
++                    CreateModel(
++                        self.name,
++                        fields=[
++                            (n, operation.field if n == operation.name else v)
++                            for n, v in self.fields
++                        ],
++                        options=self.options,
++                        bases=self.bases,
++                        managers=self.managers,
++                    ),
++                ]
++            elif isinstance(operation, RemoveField):
++                options = self.options.copy()
++                for option_name in ("unique_together", "index_together"):
++                    option = options.pop(option_name, None)
++                    if option:
++                        option = set(
++                            filter(
++                                bool,
++                                (
++                                    tuple(
++                                        f for f in fields if f != operation.name_lower
++                                    )
++                                    for fields in option
++                                ),
++                            )
++                        )
++                        if option:
++                            options[option_name] = option
++                order_with_respect_to = options.get("order_with_respect_to")
++                if order_with_respect_to == operation.name_lower:
++                    del options["order_with_respect_to"]
++                return [
++                    CreateModel(
++                        self.name,
++                        fields=[
++                            (n, v)
++                            for n, v in self.fields
++                            if n.lower() != operation.name_lower
++                        ],
++                        options=options,
++                        bases=self.bases,
++                        managers=self.managers,
++                    ),
++                ]
++            elif isinstance(operation, RenameField):
++                options = self.options.copy()
++                for option_name in ("unique_together", "index_together"):
++                    option = options.get(option_name)
++                    if option:
++                        options[option_name] = {
++                            tuple(
++                                operation.new_name if f == operation.old_name else f
++                                for f in fields
++                            )
++                            for fields in option
++                        }
++                order_with_respect_to = options.get("order_with_respect_to")
++                if order_with_respect_to == operation.old_name:
++                    options["order_with_respect_to"] = operation.new_name
++                return [
++                    CreateModel(
++                        self.name,
++                        fields=[
++                            (operation.new_name if n == operation.old_name else n, v)
++                            for n, v in self.fields
++                        ],
++                        options=options,
++                        bases=self.bases,
++                        managers=self.managers,
++                    ),
++                ]
++        return super().reduce(operation, app_label)
++
++
++class DeleteModel(ModelOperation):
++    """Drop a model's table."""
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.remove_model(app_label, self.name_lower)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = from_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.delete_model(model)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.create_model(model)
++
++    def references_model(self, name, app_label):
++        # The deleted model could be referencing the specified model through
++        # related fields.
++        return True
++
++    def describe(self):
++        return "Delete model %s" % self.name
++
++    @property
++    def migration_name_fragment(self):
++        return "delete_%s" % self.name_lower
++
++
++class RenameModel(ModelOperation):
++    """Rename a model."""
++
++    def __init__(self, old_name, new_name):
++        self.old_name = old_name
++        self.new_name = new_name
++        super().__init__(old_name)
++
++    @cached_property
++    def old_name_lower(self):
++        return self.old_name.lower()
++
++    @cached_property
++    def new_name_lower(self):
++        return self.new_name.lower()
++
++    def deconstruct(self):
++        kwargs = {
++            "old_name": self.old_name,
++            "new_name": self.new_name,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.rename_model(app_label, self.old_name, self.new_name)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        new_model = to_state.apps.get_model(app_label, self.new_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, new_model):
++            old_model = from_state.apps.get_model(app_label, self.old_name)
++            # Move the main table
++            schema_editor.alter_db_table(
++                new_model,
++                old_model._meta.db_table,
++                new_model._meta.db_table,
++            )
++            # Alter the fields pointing to us
++            for related_object in old_model._meta.related_objects:
++                if related_object.related_model == old_model:
++                    model = new_model
++                    related_key = (app_label, self.new_name_lower)
++                else:
++                    model = related_object.related_model
++                    related_key = (
++                        related_object.related_model._meta.app_label,
++                        related_object.related_model._meta.model_name,
++                    )
++                to_field = to_state.apps.get_model(*related_key)._meta.get_field(
++                    related_object.field.name
++                )
++                schema_editor.alter_field(
++                    model,
++                    related_object.field,
++                    to_field,
++                )
++            # Rename M2M fields whose name is based on this model's name.
++            fields = zip(
++                old_model._meta.local_many_to_many, new_model._meta.local_many_to_many
++            )
++            for old_field, new_field in fields:
++                # Skip self-referential fields as these are renamed above.
++                if (
++                    new_field.model == new_field.related_model
++                    or not new_field.remote_field.through._meta.auto_created
++                ):
++                    continue
++                # Rename columns and the M2M table.
++                schema_editor._alter_many_to_many(
++                    new_model,
++                    old_field,
++                    new_field,
++                    strict=False,
++                )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        self.new_name_lower, self.old_name_lower = (
++            self.old_name_lower,
++            self.new_name_lower,
++        )
++        self.new_name, self.old_name = self.old_name, self.new_name
++
++        self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++        self.new_name_lower, self.old_name_lower = (
++            self.old_name_lower,
++            self.new_name_lower,
++        )
++        self.new_name, self.old_name = self.old_name, self.new_name
++
++    def references_model(self, name, app_label):
++        return (
++            name.lower() == self.old_name_lower or name.lower() == self.new_name_lower
++        )
++
++    def describe(self):
++        return "Rename model %s to %s" % (self.old_name, self.new_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "rename_%s_%s" % (self.old_name_lower, self.new_name_lower)
++
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, RenameModel)
++            and self.new_name_lower == operation.old_name_lower
++        ):
++            return [
++                RenameModel(
++                    self.old_name,
++                    operation.new_name,
++                ),
++            ]
++        # Skip `ModelOperation.reduce` as we want to run `references_model`
++        # against self.new_name.
++        return super(ModelOperation, self).reduce(
++            operation, app_label
++        ) or not operation.references_model(self.new_name, app_label)
++
++
++class ModelOptionOperation(ModelOperation):
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, (self.__class__, DeleteModel))
++            and self.name_lower == operation.name_lower
++        ):
++            return [operation]
++        return super().reduce(operation, app_label)
++
++
++class AlterModelTable(ModelOptionOperation):
++    """Rename a model's table."""
++
++    def __init__(self, name, table):
++        self.table = table
++        super().__init__(name)
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            "table": self.table,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_options(app_label, self.name_lower, {"db_table": self.table})
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        new_model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, new_model):
++            old_model = from_state.apps.get_model(app_label, self.name)
++            schema_editor.alter_db_table(
++                new_model,
++                old_model._meta.db_table,
++                new_model._meta.db_table,
++            )
++            # Rename M2M fields whose name is based on this model's db_table
++            for old_field, new_field in zip(
++                old_model._meta.local_many_to_many, new_model._meta.local_many_to_many
++            ):
++                if new_field.remote_field.through._meta.auto_created:
++                    schema_editor.alter_db_table(
++                        new_field.remote_field.through,
++                        old_field.remote_field.through._meta.db_table,
++                        new_field.remote_field.through._meta.db_table,
++                    )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        return self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++    def describe(self):
++        return "Rename table for %s to %s" % (
++            self.name,
++            self.table if self.table is not None else "(default)",
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_table" % self.name_lower
++
++
++class AlterModelTableComment(ModelOptionOperation):
++    def __init__(self, name, table_comment):
++        self.table_comment = table_comment
++        super().__init__(name)
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            "table_comment": self.table_comment,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_options(
++            app_label, self.name_lower, {"db_table_comment": self.table_comment}
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        new_model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, new_model):
++            old_model = from_state.apps.get_model(app_label, self.name)
++            schema_editor.alter_db_table_comment(
++                new_model,
++                old_model._meta.db_table_comment,
++                new_model._meta.db_table_comment,
++            )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        return self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++    def describe(self):
++        return f"Alter {self.name} table comment"
++
++    @property
++    def migration_name_fragment(self):
++        return f"alter_{self.name_lower}_table_comment"
++
++
++class AlterTogetherOptionOperation(ModelOptionOperation):
++    option_name = None
++
++    def __init__(self, name, option_value):
++        if option_value:
++            option_value = set(normalize_together(option_value))
++        setattr(self, self.option_name, option_value)
++        super().__init__(name)
++
++    @cached_property
++    def option_value(self):
++        return getattr(self, self.option_name)
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            self.option_name: self.option_value,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_options(
++            app_label,
++            self.name_lower,
++            {self.option_name: self.option_value},
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        new_model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, new_model):
++            old_model = from_state.apps.get_model(app_label, self.name)
++            alter_together = getattr(schema_editor, "alter_%s" % self.option_name)
++            alter_together(
++                new_model,
++                getattr(old_model._meta, self.option_name, set()),
++                getattr(new_model._meta, self.option_name, set()),
++            )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        return self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++    def references_field(self, model_name, name, app_label):
++        return self.references_model(model_name, app_label) and (
++            not self.option_value
++            or any((name in fields) for fields in self.option_value)
++        )
++
++    def describe(self):
++        return "Alter %s for %s (%s constraint(s))" % (
++            self.option_name,
++            self.name,
++            len(self.option_value or ""),
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_%s" % (self.name_lower, self.option_name)
++
++    def can_reduce_through(self, operation, app_label):
++        return super().can_reduce_through(operation, app_label) or (
++            isinstance(operation, AlterTogetherOptionOperation)
++            and type(operation) is not type(self)
++        )
++
++
++class AlterUniqueTogether(AlterTogetherOptionOperation):
++    """
++    Change the value of unique_together to the target one.
++    Input value of unique_together must be a set of tuples.
++    """
++
++    option_name = "unique_together"
++
++    def __init__(self, name, unique_together):
++        super().__init__(name, unique_together)
++
++
++class AlterIndexTogether(AlterTogetherOptionOperation):
++    """
++    Change the value of index_together to the target one.
++    Input value of index_together must be a set of tuples.
++    """
++
++    option_name = "index_together"
++
++    def __init__(self, name, index_together):
++        super().__init__(name, index_together)
++
++
++class AlterOrderWithRespectTo(ModelOptionOperation):
++    """Represent a change with the order_with_respect_to option."""
++
++    option_name = "order_with_respect_to"
++
++    def __init__(self, name, order_with_respect_to):
++        self.order_with_respect_to = order_with_respect_to
++        super().__init__(name)
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            "order_with_respect_to": self.order_with_respect_to,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_options(
++            app_label,
++            self.name_lower,
++            {self.option_name: self.order_with_respect_to},
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        to_model = to_state.apps.get_model(app_label, self.name)
++        if self.allow_migrate_model(schema_editor.connection.alias, to_model):
++            from_model = from_state.apps.get_model(app_label, self.name)
++            # Remove a field if we need to
++            if (
++                from_model._meta.order_with_respect_to
++                and not to_model._meta.order_with_respect_to
++            ):
++                schema_editor.remove_field(
++                    from_model, from_model._meta.get_field("_order")
++                )
++            # Add a field if we need to (altering the column is untouched as
++            # it's likely a rename)
++            elif (
++                to_model._meta.order_with_respect_to
++                and not from_model._meta.order_with_respect_to
++            ):
++                field = to_model._meta.get_field("_order")
++                if not field.has_default():
++                    field.default = 0
++                schema_editor.add_field(
++                    from_model,
++                    field,
++                )
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++    def references_field(self, model_name, name, app_label):
++        return self.references_model(model_name, app_label) and (
++            self.order_with_respect_to is None or name == self.order_with_respect_to
++        )
++
++    def describe(self):
++        return "Set order_with_respect_to on %s to %s" % (
++            self.name,
++            self.order_with_respect_to,
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_order_with_respect_to" % self.name_lower
++
++
++class AlterModelOptions(ModelOptionOperation):
++    """
++    Set new model options that don't directly affect the database schema
++    (like verbose_name, permissions, ordering). Python code in migrations
++    may still need them.
++    """
++
++    # Model options we want to compare and preserve in an AlterModelOptions op
++    ALTER_OPTION_KEYS = [
++        "base_manager_name",
++        "default_manager_name",
++        "default_related_name",
++        "get_latest_by",
++        "managed",
++        "ordering",
++        "permissions",
++        "default_permissions",
++        "select_on_save",
++        "verbose_name",
++        "verbose_name_plural",
++    ]
++
++    def __init__(self, name, options):
++        self.options = options
++        super().__init__(name)
++
++    def deconstruct(self):
++        kwargs = {
++            "name": self.name,
++            "options": self.options,
++        }
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_options(
++            app_label,
++            self.name_lower,
++            self.options,
++            self.ALTER_OPTION_KEYS,
++        )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        pass
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        pass
++
++    def describe(self):
++        return "Change Meta options on %s" % self.name
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_options" % self.name_lower
++
++
++class AlterModelManagers(ModelOptionOperation):
++    """Alter the model's managers."""
++
++    serialization_expand_args = ["managers"]
++
++    def __init__(self, name, managers):
++        self.managers = managers
++        super().__init__(name)
++
++    def deconstruct(self):
++        return (self.__class__.__qualname__, [self.name, self.managers], {})
++
++    def state_forwards(self, app_label, state):
++        state.alter_model_managers(app_label, self.name_lower, self.managers)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        pass
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        pass
++
++    def describe(self):
++        return "Change managers on %s" % self.name
++
++    @property
++    def migration_name_fragment(self):
++        return "alter_%s_managers" % self.name_lower
++
++
++class IndexOperation(Operation):
++    option_name = "indexes"
++
++    @cached_property
++    def model_name_lower(self):
++        return self.model_name.lower()
++
++
++class AddIndex(IndexOperation):
++    """Add an index on a model."""
++
++    def __init__(self, model_name, index):
++        self.model_name = model_name
++        if not index.name:
++            raise ValueError(
++                "Indexes passed to AddIndex operations require a name "
++                "argument. %r doesn't have one." % index
++            )
++        self.index = index
++
++    def state_forwards(self, app_label, state):
++        state.add_index(app_label, self.model_name_lower, self.index)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.add_index(model, self.index)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = from_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.remove_index(model, self.index)
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "index": self.index,
++        }
++        return (
++            self.__class__.__qualname__,
++            [],
++            kwargs,
++        )
++
++    def describe(self):
++        if self.index.expressions:
++            return "Create index %s on %s on model %s" % (
++                self.index.name,
++                ", ".join([str(expression) for expression in self.index.expressions]),
++                self.model_name,
++            )
++        return "Create index %s on field(s) %s of model %s" % (
++            self.index.name,
++            ", ".join(self.index.fields),
++            self.model_name,
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "%s_%s" % (self.model_name_lower, self.index.name.lower())
++
++
++class RemoveIndex(IndexOperation):
++    """Remove an index from a model."""
++
++    def __init__(self, model_name, name):
++        self.model_name = model_name
++        self.name = name
++
++    def state_forwards(self, app_label, state):
++        state.remove_index(app_label, self.model_name_lower, self.name)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = from_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            from_model_state = from_state.models[app_label, self.model_name_lower]
++            index = from_model_state.get_index_by_name(self.name)
++            schema_editor.remove_index(model, index)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            to_model_state = to_state.models[app_label, self.model_name_lower]
++            index = to_model_state.get_index_by_name(self.name)
++            schema_editor.add_index(model, index)
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "name": self.name,
++        }
++        return (
++            self.__class__.__qualname__,
++            [],
++            kwargs,
++        )
++
++    def describe(self):
++        return "Remove index %s from %s" % (self.name, self.model_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "remove_%s_%s" % (self.model_name_lower, self.name.lower())
++
++
++class RenameIndex(IndexOperation):
++    """Rename an index."""
++
++    def __init__(self, model_name, new_name, old_name=None, old_fields=None):
++        if not old_name and not old_fields:
++            raise ValueError(
++                "RenameIndex requires one of old_name and old_fields arguments to be "
++                "set."
++            )
++        if old_name and old_fields:
++            raise ValueError(
++                "RenameIndex.old_name and old_fields are mutually exclusive."
++            )
++        self.model_name = model_name
++        self.new_name = new_name
++        self.old_name = old_name
++        self.old_fields = old_fields
++
++    @cached_property
++    def old_name_lower(self):
++        return self.old_name.lower()
++
++    @cached_property
++    def new_name_lower(self):
++        return self.new_name.lower()
++
++    def deconstruct(self):
++        kwargs = {
++            "model_name": self.model_name,
++            "new_name": self.new_name,
++        }
++        if self.old_name:
++            kwargs["old_name"] = self.old_name
++        if self.old_fields:
++            kwargs["old_fields"] = self.old_fields
++        return (self.__class__.__qualname__, [], kwargs)
++
++    def state_forwards(self, app_label, state):
++        if self.old_fields:
++            state.add_index(
++                app_label,
++                self.model_name_lower,
++                models.Index(fields=self.old_fields, name=self.new_name),
++            )
++            state.remove_model_options(
++                app_label,
++                self.model_name_lower,
++                AlterIndexTogether.option_name,
++                self.old_fields,
++            )
++        else:
++            state.rename_index(
++                app_label, self.model_name_lower, self.old_name, self.new_name
++            )
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if not self.allow_migrate_model(schema_editor.connection.alias, model):
++            return
++
++        if self.old_fields:
++            from_model = from_state.apps.get_model(app_label, self.model_name)
++            columns = [
++                from_model._meta.get_field(field).column for field in self.old_fields
++            ]
++            matching_index_name = schema_editor._constraint_names(
++                from_model, column_names=columns, index=True
++            )
++            if len(matching_index_name) != 1:
++                raise ValueError(
++                    "Found wrong number (%s) of indexes for %s(%s)."
++                    % (
++                        len(matching_index_name),
++                        from_model._meta.db_table,
++                        ", ".join(columns),
++                    )
++                )
++            old_index = models.Index(
++                fields=self.old_fields,
++                name=matching_index_name[0],
++            )
++        else:
++            from_model_state = from_state.models[app_label, self.model_name_lower]
++            old_index = from_model_state.get_index_by_name(self.old_name)
++        # Don't alter when the index name is not changed.
++        if old_index.name == self.new_name:
++            return
++
++        to_model_state = to_state.models[app_label, self.model_name_lower]
++        new_index = to_model_state.get_index_by_name(self.new_name)
++        schema_editor.rename_index(model, old_index, new_index)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        if self.old_fields:
++            # Backward operation with unnamed index is a no-op.
++            return
++
++        self.new_name_lower, self.old_name_lower = (
++            self.old_name_lower,
++            self.new_name_lower,
++        )
++        self.new_name, self.old_name = self.old_name, self.new_name
++
++        self.database_forwards(app_label, schema_editor, from_state, to_state)
++
++        self.new_name_lower, self.old_name_lower = (
++            self.old_name_lower,
++            self.new_name_lower,
++        )
++        self.new_name, self.old_name = self.old_name, self.new_name
++
++    def describe(self):
++        if self.old_name:
++            return (
++                f"Rename index {self.old_name} on {self.model_name} to {self.new_name}"
++            )
++        return (
++            f"Rename unnamed index for {self.old_fields} on {self.model_name} to "
++            f"{self.new_name}"
++        )
++
++    @property
++    def migration_name_fragment(self):
++        if self.old_name:
++            return "rename_%s_%s" % (self.old_name_lower, self.new_name_lower)
++        return "rename_%s_%s_%s" % (
++            self.model_name_lower,
++            "_".join(self.old_fields),
++            self.new_name_lower,
++        )
++
++    def reduce(self, operation, app_label):
++        if (
++            isinstance(operation, RenameIndex)
++            and self.model_name_lower == operation.model_name_lower
++            and operation.old_name
++            and self.new_name_lower == operation.old_name_lower
++        ):
++            return [
++                RenameIndex(
++                    self.model_name,
++                    new_name=operation.new_name,
++                    old_name=self.old_name,
++                    old_fields=self.old_fields,
++                )
++            ]
++        return super().reduce(operation, app_label)
++
++
++class AddConstraint(IndexOperation):
++    option_name = "constraints"
++
++    def __init__(self, model_name, constraint):
++        self.model_name = model_name
++        self.constraint = constraint
++
++    def state_forwards(self, app_label, state):
++        state.add_constraint(app_label, self.model_name_lower, self.constraint)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.add_constraint(model, self.constraint)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            schema_editor.remove_constraint(model, self.constraint)
++
++    def deconstruct(self):
++        return (
++            self.__class__.__name__,
++            [],
++            {
++                "model_name": self.model_name,
++                "constraint": self.constraint,
++            },
++        )
++
++    def describe(self):
++        return "Create constraint %s on model %s" % (
++            self.constraint.name,
++            self.model_name,
++        )
++
++    @property
++    def migration_name_fragment(self):
++        return "%s_%s" % (self.model_name_lower, self.constraint.name.lower())
++
++
++class RemoveConstraint(IndexOperation):
++    option_name = "constraints"
++
++    def __init__(self, model_name, name):
++        self.model_name = model_name
++        self.name = name
++
++    def state_forwards(self, app_label, state):
++        state.remove_constraint(app_label, self.model_name_lower, self.name)
++
++    def database_forwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            from_model_state = from_state.models[app_label, self.model_name_lower]
++            constraint = from_model_state.get_constraint_by_name(self.name)
++            schema_editor.remove_constraint(model, constraint)
++
++    def database_backwards(self, app_label, schema_editor, from_state, to_state):
++        model = to_state.apps.get_model(app_label, self.model_name)
++        if self.allow_migrate_model(schema_editor.connection.alias, model):
++            to_model_state = to_state.models[app_label, self.model_name_lower]
++            constraint = to_model_state.get_constraint_by_name(self.name)
++            schema_editor.add_constraint(model, constraint)
++
++    def deconstruct(self):
++        return (
++            self.__class__.__name__,
++            [],
++            {
++                "model_name": self.model_name,
++                "name": self.name,
++            },
++        )
++
++    def describe(self):
++        return "Remove constraint %s from model %s" % (self.name, self.model_name)
++
++    @property
++    def migration_name_fragment(self):
++        return "remove_%s_%s" % (self.model_name_lower, self.name.lower())
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..9693cd54ca
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_all_scenarios():
++    """Comprehensive test of all scenarios."""
++    
++    # Test 1: AddIndex + RemoveIndex (same index)
++    index1 = models.Index(fields=['name'], name='test_idx')
++    operations1 = [AddIndex('TestModel', index1), RemoveIndex('TestModel', 'test_idx')]
++    optimizer = MigrationOptimizer()
++    result1 = optimizer.optimize(operations1, 'testapp')
++    assert len(result1) == 0, "Test 1 failed: AddIndex + RemoveIndex should optimize to empty"
++    print("✓ Test 1 passed: AddIndex + RemoveIndex optimization")
++    
++    # Test 2: RemoveIndex + AddIndex (same index)
++    operations2 = [RemoveIndex('TestModel', 'test_idx'), AddIndex('TestModel', index1)]
++    result2 = optimizer.optimize(operations2, 'testapp')
++    assert len(result2) == 0, "Test 2 failed: RemoveIndex + AddIndex should optimize to empty"
++    print("✓ Test 2 passed: RemoveIndex + AddIndex optimization")
++    
++    # Test 3: Different indexes - no optimization
++    index2 = models.Index(fields=['email'], name='test_idx2')
++    operations3 = [AddIndex('TestModel', index1), RemoveIndex('TestModel', 'test_idx2')]
++    result3 = optimizer.optimize(operations3, 'testapp')
++    assert len(result3) == 2, "Test 3 failed: Different indexes should not optimize"
++    print("✓ Test 3 passed: Different indexes no optimization")
++    
++    # Test 4: Different models - no optimization
++    operations4 = [AddIndex('TestModel', index1), RemoveIndex('OtherModel', 'test_idx')]
++    result4 = optimizer.optimize(operations4, 'testapp')
++    assert len(result4) == 2, "Test 4 failed: Different models should not optimize"
++    print("✓ Test 4 passed: Different models no optimization")
++    
++    # Test 5: Multiple operations in sequence
++    operations5 = [
++        AddIndex('TestModel', index1),
++        AddIndex('TestModel', index2),
++        RemoveIndex('TestModel', 'test_idx'),
++        AddIndex('TestModel', models.Index(fields=['phone'], name='test_idx3')),
++    ]
++    result5 = optimizer.optimize(operations5, 'testapp')
++    assert len(result5) == 3, "Test 5 failed: Should optimize away matching pair"
++    print("✓ Test 5 passed: Multiple operations with partial optimization")
++    
++    # Test 6: Verify remaining operations are correct after optimization
++    operations6 = [
++        AddIndex('TestModel', index1),
++        AddIndex('TestModel', index2),
++        RemoveIndex('TestModel', 'test_idx'),
++    ]
++    result6 = optimizer.optimize(operations6, 'testapp')
++    assert len(result6) == 2, "Test 6 failed: Should have 2 remaining operations"
++    assert isinstance(result6[0], AddIndex), "Test 6 failed: First should be AddIndex"
++    assert result6[0].index.name == 'test_idx2', "Test 6 failed: Wrong remaining index"
++    print("✓ Test 6 passed: Correct operations remain after optimization")
++
++if __name__ == '__main__':
++    print("Running comprehensive test suite...")
++    test_all_scenarios()
++    print("\n🎉 All comprehensive tests passed!")
++    print("✅ AddIndex/RemoveIndex migration operation reduction is working perfectly!")
+diff --git a/final_corrected_test.py b/final_corrected_test.py
+new file mode 100644
+index 0000000000..945ae49638
+--- /dev/null
++++ b/final_corrected_test.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_all_scenarios():
++    """Comprehensive test of all scenarios."""
++    
++    # Test 1: AddIndex + RemoveIndex (same index) - consecutive
++    index1 = models.Index(fields=['name'], name='test_idx')
++    operations1 = [AddIndex('TestModel', index1), RemoveIndex('TestModel', 'test_idx')]
++    optimizer = MigrationOptimizer()
++    result1 = optimizer.optimize(operations1, 'testapp')
++    assert len(result1) == 0, "Test 1 failed: AddIndex + RemoveIndex should optimize to empty"
++    print("✓ Test 1 passed: AddIndex + RemoveIndex optimization (consecutive)")
++    
++    # Test 2: RemoveIndex + AddIndex (same index) - consecutive
++    operations2 = [RemoveIndex('TestModel', 'test_idx'), AddIndex('TestModel', index1)]
++    result2 = optimizer.optimize(operations2, 'testapp')
++    assert len(result2) == 0, "Test 2 failed: RemoveIndex + AddIndex should optimize to empty"
++    print("✓ Test 2 passed: RemoveIndex + AddIndex optimization (consecutive)")
++    
++    # Test 3: Different indexes - no optimization
++    index2 = models.Index(fields=['email'], name='test_idx2')
++    operations3 = [AddIndex('TestModel', index1), RemoveIndex('TestModel', 'test_idx2')]
++    result3 = optimizer.optimize(operations3, 'testapp')
++    assert len(result3) == 2, "Test 3 failed: Different indexes should not optimize"
++    print("✓ Test 3 passed: Different indexes no optimization")
++    
++    # Test 4: Different models - no optimization
++    operations4 = [AddIndex('TestModel', index1), RemoveIndex('OtherModel', 'test_idx')]
++    result4 = optimizer.optimize(operations4, 'testapp')
++    assert len(result4) == 2, "Test 4 failed: Different models should not optimize"
++    print("✓ Test 4 passed: Different models no optimization")
++    
++    # Test 5: Multiple operations - only consecutive pairs optimize
++    operations5 = [
++        AddIndex('TestModel', index1),
++        RemoveIndex('TestModel', 'test_idx'),  # This should optimize with the one above
++        AddIndex('TestModel', index2),
++        RemoveIndex('TestModel', 'test_idx2'),  # This should optimize with the one above
++    ]
++    result5 = optimizer.optimize(operations5, 'testapp')
++    assert len(result5) == 0, "Test 5 failed: Consecutive pairs should optimize"
++    print("✓ Test 5 passed: Consecutive AddIndex/RemoveIndex pairs optimize")
++    
++    # Test 6: Mixed operations - only consecutive pairs optimize
++    operations6 = [
++        AddIndex('TestModel', index1),
++        AddIndex('TestModel', index2),  # This breaks the consecutive pattern
++        RemoveIndex('TestModel', 'test_idx'),  # Won't optimize with non-consecutive AddIndex
++    ]
++    result6 = optimizer.optimize(operations6, 'testapp')
++    assert len(result6) == 3, "Test 6 failed: Non-consecutive operations should not optimize"
++    print("✓ Test 6 passed: Non-consecutive operations no optimization")
++
++if __name__ == '__main__':
++    print("Running corrected comprehensive test suite...")
++    test_all_scenarios()
++    print("\n🎉 All comprehensive tests passed!")
++    print("✅ AddIndex/RemoveIndex migration operation reduction is working perfectly!")
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..95a3baa6a4
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++
++def test_basic_add_index():
++    """Test basic AddIndex functionality still works."""
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Test that AddIndex can be created
++    add_op = AddIndex('TestModel', index)
++    assert add_op.model_name == 'TestModel'
++    assert add_op.index.name == 'test_idx'
++    assert add_op.index.fields == ['name']
++    
++    # Test describe method
++    description = add_op.describe()
++    expected = "Create index test_idx on field(s) name of model TestModel"
++    assert description == expected, f"Expected '{expected}', got '{description}'"
++    
++    # Test migration_name_fragment
++    fragment = add_op.migration_name_fragment
++    expected_fragment = "testmodel_test_idx"
++    assert fragment == expected_fragment, f"Expected '{expected_fragment}', got '{fragment}'"
++    
++    print("✓ AddIndex basic functionality works")
++
++def test_basic_remove_index():
++    """Test basic RemoveIndex functionality still works."""
++    # Test that RemoveIndex can be created
++    remove_op = RemoveIndex('TestModel', 'test_idx')
++    assert remove_op.model_name == 'TestModel'
++    assert remove_op.name == 'test_idx'
++    
++    # Test describe method
++    description = remove_op.describe()
++    expected = "Remove index test_idx from TestModel"
++    assert description == expected, f"Expected '{expected}', got '{description}'"
++    
++    # Test migration_name_fragment
++    fragment = remove_op.migration_name_fragment
++    expected_fragment = "remove_testmodel_test_idx"
++    assert fragment == expected_fragment, f"Expected '{expected_fragment}', got '{fragment}'"
++    
++    print("✓ RemoveIndex basic functionality works")
++
++def test_index_name_validation():
++    """Test that AddIndex still validates index names."""
++    # Test that AddIndex raises ValueError for unnamed index
++    index_no_name = models.Index(fields=['name'])  # No name specified
++    try:
++        AddIndex('TestModel', index_no_name)
++        assert False, "Expected ValueError for unnamed index"
++    except ValueError as e:
++        assert "require a name argument" in str(e)
++        print("✓ AddIndex name validation works")
++
++if __name__ == '__main__':
++    print("Testing basic index operation functionality...")
++    test_basic_add_index()
++    test_basic_remove_index()
++    test_index_name_validation()
++    print("\n✅ All basic functionality tests passed!")
+diff --git a/test_index_reduction.py b/test_index_reduction.py
+new file mode 100644
+index 0000000000..d602d77785
+--- /dev/null
++++ b/test_index_reduction.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++
++def test_add_remove_index_reduction():
++    """Test that AddIndex followed by RemoveIndex on same index reduces to empty list."""
++    # Create a test index
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Create operations
++    add_op = AddIndex('TestModel', index)
++    remove_op = RemoveIndex('TestModel', 'test_idx')
++    
++    # Test reduction: AddIndex + RemoveIndex should reduce to []
++    result = add_op.reduce(remove_op, 'testapp')
++    
++    print(f"AddIndex + RemoveIndex reduction result: {result}")
++    assert result == [], f"Expected empty list, got {result}"
++    print("✓ AddIndex + RemoveIndex reduction works correctly")
++
++def test_remove_add_index_reduction():
++    """Test that RemoveIndex followed by AddIndex on same index reduces to empty list."""
++    # Create a test index
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Create operations
++    remove_op = RemoveIndex('TestModel', 'test_idx')
++    add_op = AddIndex('TestModel', index)
++    
++    # Test reduction: RemoveIndex + AddIndex should reduce to []
++    result = remove_op.reduce(add_op, 'testapp')
++    
++    print(f"RemoveIndex + AddIndex reduction result: {result}")
++    assert result == [], f"Expected empty list, got {result}"
++    print("✓ RemoveIndex + AddIndex reduction works correctly")
++
++def test_no_reduction_different_index():
++    """Test that operations on different indexes don't reduce."""
++    index1 = models.Index(fields=['name'], name='test_idx1')
++    index2 = models.Index(fields=['email'], name='test_idx2')
++    
++    # Create operations
++    add_op1 = AddIndex('TestModel', index1)
++    remove_op2 = RemoveIndex('TestModel', 'test_idx2')
++    
++    # Test reduction: AddIndex + RemoveIndex on different indexes should not reduce
++    result = add_op1.reduce(remove_op2, 'testapp')
++    
++    print(f"AddIndex + RemoveIndex (different indexes) reduction result: {result}")
++    assert result == False, f"Expected False (no reduction), got {result}"
++    print("✓ Different indexes correctly don't reduce")
++
++def test_no_reduction_different_model():
++    """Test that operations on different models don't reduce."""
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Create operations
++    add_op = AddIndex('TestModel', index)
++    remove_op = RemoveIndex('OtherModel', 'test_idx')
++    
++    # Test reduction: operations on different models should not reduce
++    result = add_op.reduce(remove_op, 'testapp')
++    
++    print(f"AddIndex + RemoveIndex (different models) reduction result: {result}")
++    assert result == False, f"Expected False (no reduction), got {result}"
++    print("✓ Different models correctly don't reduce")
++
++if __name__ == '__main__':
++    print("Testing index operation reduction...")
++    test_add_remove_index_reduction()
++    test_remove_add_index_reduction()
++    test_no_reduction_different_index()
++    test_no_reduction_different_model()
++    print("\n✅ All tests passed!")
+diff --git a/test_migration_optimization.py b/test_migration_optimization.py
+new file mode 100644
+index 0000000000..8eaf8609a1
+--- /dev/null
++++ b/test_migration_optimization.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.operations.models import AddIndex, RemoveIndex
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_migration_optimizer_integration():
++    """Test that the migration optimizer can reduce AddIndex/RemoveIndex operations."""
++    # Create a test index
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Create operations that should be optimized away
++    operations = [
++        AddIndex('TestModel', index),
++        RemoveIndex('TestModel', 'test_idx'),
++    ]
++    
++    # Create optimizer and run optimization
++    optimizer = MigrationOptimizer()
++    optimized_operations = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original operations: {len(operations)}")
++    print(f"Optimized operations: {len(optimized_operations)}")
++    
++    # Should be reduced to 0 operations
++    assert len(optimized_operations) == 0, f"Expected 0 operations, got {len(optimized_operations)}"
++    print("✓ Migration optimizer correctly reduces AddIndex + RemoveIndex to empty")
++
++def test_reverse_order_optimization():
++    """Test that RemoveIndex + AddIndex also gets optimized."""
++    # Create a test index
++    index = models.Index(fields=['name'], name='test_idx')
++    
++    # Create operations in reverse order
++    operations = [
++        RemoveIndex('TestModel', 'test_idx'),
++        AddIndex('TestModel', index),
++    ]
++    
++    # Create optimizer and run optimization
++    optimizer = MigrationOptimizer()
++    optimized_operations = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original operations: {len(operations)}")
++    print(f"Optimized operations: {len(optimized_operations)}")
++    
++    # Should be reduced to 0 operations
++    assert len(optimized_operations) == 0, f"Expected 0 operations, got {len(optimized_operations)}"
++    print("✓ Migration optimizer correctly reduces RemoveIndex + AddIndex to empty")
++
++def test_no_optimization_different_indexes():
++    """Test that different indexes don't get optimized away."""
++    index1 = models.Index(fields=['name'], name='test_idx1')
++    index2 = models.Index(fields=['email'], name='test_idx2')
++    
++    # Create operations on different indexes
++    operations = [
++        AddIndex('TestModel', index1),
++        RemoveIndex('TestModel', 'test_idx2'),
++    ]
++    
++    # Create optimizer and run optimization
++    optimizer = MigrationOptimizer()
++    optimized_operations = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original operations: {len(operations)}")
++    print(f"Optimized operations: {len(optimized_operations)}")
++    
++    # Should remain 2 operations (no optimization)
++    assert len(optimized_operations) == 2, f"Expected 2 operations, got {len(optimized_operations)}"
++    print("✓ Different indexes correctly don't get optimized")
++
++if __name__ == '__main__':
++    print("Testing migration optimizer integration...")
++    test_migration_optimizer_integration()
++    test_reverse_order_optimization()
++    test_no_optimization_different_indexes()
++    print("\n✅ All optimizer integration tests passed!")

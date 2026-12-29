@@ -1,0 +1,334 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index c913267476..414c9d70ac 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1777,6 +1777,9 @@ class Query(BaseExpression):
+ 
+     def set_empty(self):
+         self.where.add(NothingNode(), AND)
++        # Also set empty on all combined queries if they exist
++        for query in self.combined_queries:
++            query.set_empty()
+ 
+     def is_empty(self):
+         return any(isinstance(c, NothingNode) for c in self.where.children)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6a8c411223
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pub1 = Publication.objects.create(name="Pub 1", id=1)
++pub2 = Publication.objects.create(name="Pub 2", id=2)
++pub3 = Publication.objects.create(name="Pub 3", id=3)
++pub4 = Publication.objects.create(name="Pub 4", id=4)
++
++print("Testing edge cases:")
++
++# Test 1: Multiple unions
++qs1 = Publication.objects.filter(id=1)
++qs2 = Publication.objects.filter(id=2) 
++qs3 = Publication.objects.filter(id=3)
++multi_union = qs1.union(qs2).union(qs3)
++print(f"Multi-union original: {list(multi_union)}")
++print(f"Multi-union.none(): {list(multi_union.none())}")
++
++# Test 2: Union with all=True
++union_all = qs1.union(qs2, all=True)
++print(f"Union all original: {list(union_all)}")
++print(f"Union all.none(): {list(union_all.none())}")
++
++# Test 3: Intersection
++intersection = qs1.union(qs2).intersection(qs3)
++print(f"Intersection original: {list(intersection)}")
++print(f"Intersection.none(): {list(intersection.none())}")
++
++# Test 4: Difference
++difference = qs1.union(qs2).difference(qs3)
++print(f"Difference original: {list(difference)}")
++print(f"Difference.none(): {list(difference.none())}")
++
++print("\nAll edge cases completed successfully!")
+diff --git a/test_regression.py b/test_regression.py
+new file mode 100644
+index 0000000000..43ff8e0534
+--- /dev/null
++++ b/test_regression.py
+@@ -0,0 +1,64 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pub1 = Publication.objects.create(name="Pub 1", id=1)
++pub2 = Publication.objects.create(name="Pub 2", id=2)
++pub3 = Publication.objects.create(name="Pub 3", id=3)
++
++print("Testing regression scenarios:")
++
++# Test 1: Regular QuerySet.none() still works
++regular_qs = Publication.objects.all()
++print(f"Regular qs: {list(regular_qs)}")
++print(f"Regular qs.none(): {list(regular_qs.none())}")
++
++# Test 2: Filter operations still work after union and none
++union_qs = Publication.objects.filter(id__in=[1,2]).union(Publication.objects.filter(id=3))
++print(f"Union qs: {list(union_qs)}")
++none_qs = union_qs.none()
++print(f"Union qs.none(): {list(none_qs)}")
++
++# Test 3: Can still do operations after calling none() (should still be empty)
++still_empty = none_qs.filter(name="Pub 1")
++print(f"Operations after none(): {list(still_empty)}")
++
++# Test 4: EmptyQuerySet behavior
++from django.db.models import Value
++empty_qs = Publication.objects.none()
++print(f"EmptyQuerySet: {list(empty_qs)}")
++
++print("\nAll regression tests passed!")
+diff --git a/test_regression_fixed.py b/test_regression_fixed.py
+new file mode 100644
+index 0000000000..ffb4a5d462
+--- /dev/null
++++ b/test_regression_fixed.py
+@@ -0,0 +1,71 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++
++# Define models
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++
++# Create test data
++pub1 = Publication.objects.create(name="Pub 1", id=1)
++pub2 = Publication.objects.create(name="Pub 2", id=2)
++pub3 = Publication.objects.create(name="Pub 3", id=3)
++
++print("Testing regression scenarios:")
++
++# Test 1: Regular QuerySet.none() still works
++regular_qs = Publication.objects.all()
++print(f"Regular qs: {list(regular_qs)}")
++print(f"Regular qs.none(): {list(regular_qs.none())}")
++
++# Test 2: Union query and none() work
++union_qs = Publication.objects.filter(id__in=[1,2]).union(Publication.objects.filter(id=3))
++print(f"Union qs: {list(union_qs)}")
++none_qs = union_qs.none()
++print(f"Union qs.none(): {list(none_qs)}")
++
++# Test 3: Can still iterate after calling none()
++count = 0
++for obj in none_qs:
++    count += 1
++print(f"Iteration after none(): {count} objects")
++
++# Test 4: EmptyQuerySet behavior
++from django.db.models import Value
++empty_qs = Publication.objects.none()
++print(f"EmptyQuerySet: {list(empty_qs)}")
++
++# Test 5: OR queries still work
++or_qs = Publication.objects.filter(id=1) | Publication.objects.filter(id=2)
++print(f"OR qs: {list(or_qs)}")
++print(f"OR qs.none(): {list(or_qs.none())}")
++
++print("\nAll regression tests passed!")
+diff --git a/test_union_none_issue.py b/test_union_none_issue.py
+new file mode 100644
+index 0000000000..1b3ace4711
+--- /dev/null
++++ b/test_union_none_issue.py
+@@ -0,0 +1,93 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define models as in the PR description
++class Publication(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Article(models.Model):
++    publications = models.ManyToManyField(to=Publication, blank=True, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Publication)
++    schema_editor.create_model(Article)
++
++# Create test data
++pub1 = Publication.objects.create(name="Pub 1", id=1)
++pub2 = Publication.objects.create(name="Pub 2", id=2)
++pub3 = Publication.objects.create(name="Pub 3", id=3)
++pub4 = Publication.objects.create(name="Pub 4", id=4)
++pub5 = Publication.objects.create(name="Pub 5", id=5)
++pub6 = Publication.objects.create(name="Pub 6", id=6)
++pub7 = Publication.objects.create(name="Pub 7", id=7)
++
++# Test the issue
++print("Testing OR query with none():")
++or_queryset = Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5)
++print(f"OR queryset: {list(or_queryset)}")
++or_none = or_queryset.none()
++print(f"OR queryset.none(): {list(or_none)}")
++
++print("\nTesting UNION query with none():")
++union_queryset = Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5))
++print(f"UNION queryset: {list(union_queryset)}")
++union_none = union_queryset.none()
++print(f"UNION queryset.none(): {list(union_none)}")
++
++# Test with ModelMultipleChoiceField
++print("\nTesting ModelMultipleChoiceField behavior:")
++
++class ArticleForm_OR(forms.ModelForm):
++    publications = forms.ModelMultipleChoiceField(
++        Publication.objects.filter(id__lt=2) | Publication.objects.filter(id__gt=5),
++        required=False,
++    )
++    class Meta:
++        model = Article
++        fields = ["publications"]
++
++class ArticleForm_UNION(forms.ModelForm):
++    publications = forms.ModelMultipleChoiceField(
++        Publication.objects.filter(id__lt=2).union(Publication.objects.filter(id__gt=5)),
++        required=False,
++    )
++    class Meta:
++        model = Article
++        fields = ["publications"]
++
++# Test empty form submission
++form_or = ArticleForm_OR(data={'publications': []})
++print(f"OR form cleaned_data: {form_or.is_valid()}, {form_or.cleaned_data if form_or.is_valid() else form_or.errors}")
++
++form_union = ArticleForm_UNION(data={'publications': []})
++print(f"UNION form cleaned_data: {form_union.is_valid()}, {form_union.cleaned_data if form_union.is_valid() else form_union.errors}")

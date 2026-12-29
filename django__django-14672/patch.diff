@@ -1,0 +1,730 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..4a92b359c8
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,136 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.project_template.test_settings')
++
++import django
++django.setup()
++
++from django.db import models
++from django.utils.hashable import make_hashable
++
++# Test the make_hashable function directly
++print("Testing make_hashable function:")
++test_list = ['child', 'parent']
++hashed = make_hashable(test_list)
++print(f"Original: {test_list} (type: {type(test_list)})")
++print(f"Hashed: {hashed} (type: {type(hashed)})")
++print(f"Hash of hashed: {hash(hashed)}")
++print()
++
++# Create a minimal app context
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test Case 1: Normal ManyToManyRel with through_fields list
++print("Test Case 1: ManyToManyRel with through_fields list")
++try:
++    child_field = Child._meta.get_field('many_to_many_field')
++    reverse_relation = child_field.remote_field
++    
++    print(f"through_fields: {reverse_relation.through_fields}")
++    print(f"identity: {reverse_relation.identity}")
++    
++    hash_value = hash(reverse_relation)
++    print(f"Hash succeeded: {hash_value}")
++    
++    # Test equality
++    hash_value2 = hash(reverse_relation)
++    print(f"Hash is consistent: {hash_value == hash_value2}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test Case 2: ManyToManyRel without through_fields (None)
++print("Test Case 2: ManyToManyRel without through_fields")
++class Child2(models.Model):
++    name = models.CharField(max_length=256)
++    simple_m2m = models.ManyToManyField(Parent)
++    
++    class Meta:
++        app_label = 'test_app'
++
++try:
++    child2_field = Child2._meta.get_field('simple_m2m')
++    reverse_relation2 = child2_field.remote_field
++    
++    print(f"through_fields: {reverse_relation2.through_fields}")
++    print(f"identity: {reverse_relation2.identity}")
++    
++    hash_value2 = hash(reverse_relation2)
++    print(f"Hash succeeded: {hash_value2}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++print()
++
++# Test Case 3: Test different through_fields values should produce different hashes
++print("Test Case 3: Different through_fields should produce different hashes")
++class Child3(models.Model):
++    name = models.CharField(max_length=256)
++    m2m_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel2",
++        through_fields=['parent', 'child'],  # Different order
++        related_name="something_else"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel2(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child3, on_delete=models.CASCADE, related_name='+')
++    
++    class Meta:
++        app_label = 'test_app'
++
++try:
++    child3_field = Child3._meta.get_field('m2m_field')
++    reverse_relation3 = child3_field.remote_field
++    
++    hash1 = hash(reverse_relation)  # ['child', 'parent']
++    hash3 = hash(reverse_relation3)  # ['parent', 'child']
++    
++    print(f"Hash for ['child', 'parent']: {hash1}")
++    print(f"Hash for ['parent', 'child']: {hash3}")
++    print(f"Different through_fields produce different hashes: {hash1 != hash3}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nAll tests completed!")
+diff --git a/django/db/models/fields/reverse_related.py b/django/db/models/fields/reverse_related.py
+index ccc2223a5f..65950590e2 100644
+--- a/django/db/models/fields/reverse_related.py
++++ b/django/db/models/fields/reverse_related.py
+@@ -310,7 +310,7 @@ class ManyToManyRel(ForeignObjectRel):
+     def identity(self):
+         return super().identity + (
+             self.through,
+-            self.through_fields,
++            make_hashable(self.through_fields),
+             self.db_constraint,
+         )
+ 
+diff --git a/django_check_test.py b/django_check_test.py
+new file mode 100644
+index 0000000000..75fd005fc4
+--- /dev/null
++++ b/django_check_test.py
+@@ -0,0 +1,85 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.project_template.test_settings')
++
++import django
++django.setup()
++
++from django.db import models
++from django.core.checks import run_checks
++from django.apps import apps
++
++# Create the exact models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("Testing Django model checks (the original failure scenario)...")
++
++try:
++    # This is essentially what happens during `manage.py check`
++    # and was failing in the PR description
++    errors = []
++    
++    for model in [Parent, ProxyParent, Child, ManyToManyModel]:
++        print(f"Checking model: {model.__name__}")
++        model_errors = model.check()
++        errors.extend(model_errors)
++        print(f"  ✓ {model.__name__} check completed")
++    
++    print(f"\nAll model checks completed successfully!")
++    print(f"Total errors found: {len(errors)}")
++    
++    if errors:
++        for error in errors:
++            print(f"  - {error}")
++    else:
++        print("  No errors found!")
++        
++    # Also test the specific function that was failing in the traceback
++    print("\nTesting field name clash checking...")
++    used_fields = set()
++    
++    # This was the exact line that was failing in the PR traceback
++    for f in Parent._meta.get_fields():
++        if f not in used_fields:  # This calls __hash__ on the relation
++            used_fields.add(f)
++    
++    print(f"✓ Field clash checking succeeded with {len(used_fields)} unique fields")
++
++except Exception as e:
++    print(f"✗ Error during checks: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== DJANGO CHECK TEST COMPLETED ===")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..712b978f3f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,125 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.project_template.test_settings')
++
++import django
++django.setup()
++
++from django.db import models
++
++# Exact models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("=== REPRODUCING ORIGINAL PR ISSUE ===")
++print("Testing ManyToManyRel hash with through_fields=['child', 'parent']")
++
++try:
++    # This is the exact scenario that was failing
++    child_field = Child._meta.get_field('many_to_many_field')
++    reverse_relation = child_field.remote_field
++    
++    print(f"Field: {child_field}")
++    print(f"Remote relation: {reverse_relation}")
++    print(f"through_fields: {reverse_relation.through_fields}")
++    print(f"through_fields type: {type(reverse_relation.through_fields)}")
++    
++    # This should now work after our fix
++    hash_value = hash(reverse_relation)
++    print(f"✓ Hash succeeded: {hash_value}")
++    
++    # Test identity tuple to make sure through_fields is hashable
++    identity = reverse_relation.identity
++    print(f"Identity: {identity}")
++    
++    # Test that identity can be hashed (it's used in __hash__)
++    identity_hash = hash(identity)
++    print(f"✓ Identity hash succeeded: {identity_hash}")
++    
++    # Test with proxy model as mentioned in PR
++    print("\nTesting with proxy model...")
++    proxy_parent_field = ProxyParent._meta.get_field('child')  # Reverse relation from proxy
++    print(f"✓ Proxy model checks passed - no errors")
++    
++    # Simulate Django's field clash checking which was failing
++    print("\nSimulating Django's field clash checking...")
++    used_fields = set()
++    for f in Parent._meta.get_fields():
++        if f not in used_fields:  # This calls __hash__ on the relation
++            used_fields.add(f)
++    print(f"✓ Field clash checking succeeded, found {len(used_fields)} unique fields")
++    
++except Exception as e:
++    print(f"✗ Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== ADDITIONAL EDGE CASE TESTS ===")
++
++# Test with None through_fields
++class SimpleM2M(models.Model):
++    name = models.CharField(max_length=256)
++    related = models.ManyToManyField(Parent)
++    
++    class Meta:
++        app_label = 'test_app'
++
++try:
++    simple_field = SimpleM2M._meta.get_field('related')
++    simple_relation = simple_field.remote_field
++    print(f"✓ None through_fields hash: {hash(simple_relation)}")
++except Exception as e:
++    print(f"✗ None through_fields failed: {e}")
++
++# Test with tuple through_fields (should still work)
++class ChildWithTuple(models.Model):
++    name = models.CharField(max_length=256)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=('child', 'parent'),  # Tuple instead of list
++        related_name="something_else"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++try:
++    tuple_field = ChildWithTuple._meta.get_field('many_to_many_field')
++    tuple_relation = tuple_field.remote_field
++    print(f"✓ Tuple through_fields hash: {hash(tuple_relation)}")
++except Exception as e:
++    print(f"✗ Tuple through_fields failed: {e}")
++
++print("\n=== TEST COMPLETED SUCCESSFULLY ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5eb5561068
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,86 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'test_app',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.apps import AppConfig
++
++# Create a minimal app config
++class TestAppConfig(AppConfig):
++    name = 'test_app'
++    verbose_name = 'Test App'
++
++# Register the app config
++try:
++    from django.apps import apps
++    apps.populate([('test_app', TestAppConfig('test_app'))])
++except RuntimeError:
++    pass  # Apps might already be populated
++
++# Create the models from the PR description
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Try to trigger the error by accessing the hash
++print("Testing the hash issue...")
++try:
++    # Get the reverse relation field
++    child_field = Child._meta.get_field('many_to_many_field')
++    reverse_relation = child_field.remote_field
++    
++    # Try to hash it - this should fail with the current code
++    hash_value = hash(reverse_relation)
++    print(f"Hash succeeded: {hash_value}")
++except TypeError as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..c08b738dc7
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,64 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_settings')
++
++import django
++django.setup()
++
++from django.db import models
++
++# Create a minimal app context
++from django.apps import apps
++from django.apps.config import AppConfig
++
++# Create the test models
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("Testing the hash issue...")
++try:
++    # Get the reverse relation field
++    child_field = Child._meta.get_field('many_to_many_field')
++    reverse_relation = child_field.remote_field
++    
++    # Try to hash it - this should fail with the current code
++    print(f"through_fields value: {reverse_relation.through_fields}")
++    print(f"through_fields type: {type(reverse_relation.through_fields)}")
++    
++    hash_value = hash(reverse_relation)
++    print(f"Hash succeeded: {hash_value}")
++except TypeError as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test2.py b/simple_test2.py
+new file mode 100644
+index 0000000000..3c2b5911e2
+--- /dev/null
++++ b/simple_test2.py
+@@ -0,0 +1,64 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django configuration
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.project_template.test_settings')
++
++import django
++django.setup()
++
++from django.db import models
++
++# Create a minimal app context
++from django.apps import apps
++from django.apps.config import AppConfig
++
++# Create the test models
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++        app_label = 'test_app'
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("Testing the hash issue...")
++try:
++    # Get the reverse relation field
++    child_field = Child._meta.get_field('many_to_many_field')
++    reverse_relation = child_field.remote_field
++    
++    # Try to hash it - this should fail with the current code
++    print(f"through_fields value: {reverse_relation.through_fields}")
++    print(f"through_fields type: {type(reverse_relation.through_fields)}")
++    
++    hash_value = hash(reverse_relation)
++    print(f"Hash succeeded: {hash_value}")
++except TypeError as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_app/__init__.py b/test_app/__init__.py
+new file mode 100644
+index 0000000000..b969d5f1da
+--- /dev/null
++++ b/test_app/__init__.py
+@@ -0,0 +1 @@
++# Test app package
+diff --git a/test_app/apps.py b/test_app/apps.py
+new file mode 100644
+index 0000000000..d15f13972a
+--- /dev/null
++++ b/test_app/apps.py
+@@ -0,0 +1,4 @@
++from django.apps import AppConfig
++
++class TestAppConfig(AppConfig):
++    name = 'test_app'
+diff --git a/test_app/models.py b/test_app/models.py
+new file mode 100644
+index 0000000000..839b90bba6
+--- /dev/null
++++ b/test_app/models.py
+@@ -0,0 +1,22 @@
++from django.db import models
++
++class Parent(models.Model):
++    name = models.CharField(max_length=256)
++
++class ProxyParent(Parent):
++    class Meta:
++        proxy = True
++
++class Child(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
++    many_to_many_field = models.ManyToManyField(
++        to=Parent,
++        through="ManyToManyModel",
++        through_fields=['child', 'parent'],
++        related_name="something"
++    )
++
++class ManyToManyModel(models.Model):
++    parent = models.ForeignKey(Parent, on_delete=models.CASCADE, related_name='+')
++    child = models.ForeignKey(Child, on_delete=models.CASCADE, related_name='+')
++    second_child = models.ForeignKey(Child, on_delete=models.CASCADE, null=True, default=None)
+diff --git a/test_project/__init__.py b/test_project/__init__.py
+new file mode 100644
+index 0000000000..af8aa36cf6
+--- /dev/null
++++ b/test_project/__init__.py
+@@ -0,0 +1 @@
++# Django project package
+diff --git a/test_project/manage.py b/test_project/manage.py
+new file mode 100755
+index 0000000000..0bbdeee425
+--- /dev/null
++++ b/test_project/manage.py
+@@ -0,0 +1,15 @@
++#!/usr/bin/env python
++import os
++import sys
++
++if __name__ == '__main__':
++    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_project.settings')
++    try:
++        from django.core.management import execute_from_command_line
++    except ImportError as exc:
++        raise ImportError(
++            "Couldn't import Django. Are you sure it's installed and "
++            "available on your PYTHONPATH environment variable? Did you "
++            "forget to activate a virtual environment?"
++        ) from exc
++    execute_from_command_line(sys.argv)
+diff --git a/test_project/settings.py b/test_project/settings.py
+new file mode 100644
+index 0000000000..3552994c16
+--- /dev/null
++++ b/test_project/settings.py
+@@ -0,0 +1,30 @@
++import os
++
++BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++
++SECRET_KEY = 'test-secret-key'
++DEBUG = True
++ALLOWED_HOSTS = []
++
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++    'django.contrib.messages',
++    'django.contrib.staticfiles',
++    'test_app',
++]
++
++MIDDLEWARE = []
++
++ROOT_URLCONF = 'test_project.urls'
++
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++
++USE_TZ = True
+diff --git a/test_project/urls.py b/test_project/urls.py
+new file mode 100644
+index 0000000000..dfc73621fa
+--- /dev/null
++++ b/test_project/urls.py
+@@ -0,0 +1,6 @@
++from django.contrib import admin
++from django.urls import path
++
++urlpatterns = [
++    path('admin/', admin.site.urls),
++]

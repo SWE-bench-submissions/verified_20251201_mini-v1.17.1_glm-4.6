@@ -1,0 +1,1189 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..fd26c847fb
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,98 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++from django.db import connection
++
++# Create test model
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Test data with various key types
++test1 = JsonFieldHasKeyTest(data={'foo': 'bar', '1111': 'numeric_string', 'baz': 'qux'})
++test2 = JsonFieldHasKeyTest(data={1111: 'actual_numeric', 'abc': 'def'})
++test3 = JsonFieldHasKeyTest(data={'0': 'zero_string', '123abc': 'mixed'})
++test1.save()
++test2.save()
++test3.save()
++
++print("Testing all lookups with various key types:")
++
++# Test has_key lookup
++print("\n=== has_key tests ===")
++test_cases = [
++    ('foo', 'string key'),
++    ('1111', 'numeric string key'),
++    (1111, 'actual numeric key'),
++    ('0', 'zero string key'),
++    ('123abc', 'mixed string key'),
++    ('nonexistent', 'nonexistent key'),
++]
++
++for key, description in test_cases:
++    count = JsonFieldHasKeyTest.objects.filter(data__has_key=key).count()
++    print(f"has_key={repr(key)} ({description}): {count}")
++
++# Test has_keys lookup
++print("\n=== has_keys tests ===")
++test_cases_keys = [
++    (['foo', '1111'], 'multiple string keys'),
++    (['1111', 1111], 'mixed string and numeric'),
++    (['foo', 'nonexistent'], 'one exists, one doesnt'),
++    (['nonexistent1', 'nonexistent2'], 'both nonexistent'),
++]
++
++for keys, description in test_cases_keys:
++    count = JsonFieldHasKeyTest.objects.filter(data__has_keys=keys).count()
++    print(f"has_keys={keys} ({description}): {count}")
++
++# Test has_any_keys lookup
++print("\n=== has_any_keys tests ===")
++for keys, description in test_cases_keys:
++    count = JsonFieldHasKeyTest.objects.filter(data__has_any_keys=keys).count()
++    print(f"has_any_keys={keys} ({description}): {count}")
++
++# Test edge cases
++print("\n=== Edge cases ===")
++# Test with empty strings and special characters
++test4 = JsonFieldHasKeyTest(data={'': 'empty', ' ': 'space', '123': 'numeric'})
++test4.save()
++
++edge_cases = [
++    ('', 'empty string'),
++    (' ', 'space string'),
++    ('123', 'another numeric string'),
++]
++
++for key, description in edge_cases:
++    count = JsonFieldHasKeyTest.objects.filter(data__has_key=key).count()
++    print(f"has_key={repr(key)} ({description}): {count}")
++
++print("\nAll tests completed!")
+diff --git a/debug_sql.py b/debug_sql.py
+new file mode 100644
+index 0000000000..06278676af
+--- /dev/null
++++ b/debug_sql.py
+@@ -0,0 +1,62 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++from django.db import connection
++
++# Create test model
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Insert test data
++from django.db.models import fields
++test2 = JsonFieldHasKeyTest(data={'1111': 'bar'})
++test2.save()
++
++# Debug the SQL generation
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++query = Query(JsonFieldHasKeyTest)
++query.add_q(models.Q(data__has_key='1111'))
++
++compiler = SQLCompiler(query, connection, 'default')
++sql, params = compiler.as_sql()
++print(f"SQL: {sql}")
++print(f"Params: {params}")
++
++# Let's also test with integer key
++query2 = Query(JsonFieldHasKeyTest)
++query2.add_q(models.Q(data__has_key=1111))
++
++compiler2 = SQLCompiler(query2, connection, 'default')
++sql2, params2 = compiler2.as_sql()
++print(f"SQL with integer key: {sql2}")
++print(f"Params with integer key: {params2}")
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index fdca700c9d..fbd4b53cb7 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -129,13 +129,13 @@ class JSONField(CheckFieldDefaultMixin, Field):
+ def compile_json_path(key_transforms, include_root=True):
+     path = ["$"] if include_root else []
+     for key_transform in key_transforms:
+-        try:
+-            num = int(key_transform)
+-        except ValueError:  # non-integer
++        # Only use bracket notation for actual integers, not for strings
++        # that can be converted to integers. In JSON objects, keys are always strings.
++        if isinstance(key_transform, int):
++            path.append("[%s]" % key_transform)
++        else:
+             path.append(".")
+             path.append(json.dumps(key_transform))
+-        else:
+-            path.append("[%s]" % num)
+     return "".join(path)
+ 
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..30b192e20b
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,128 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db import connection
++
++def test_has_key_fix():
++    """Test the has_key fix for numeric string keys"""
++    
++    # Create test model
++    class JsonTestModel(models.Model):
++        data = models.JSONField()
++        
++        class Meta:
++            app_label = 'test'
++    
++    # Create table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(JsonTestModel)
++    
++    # Insert test data - exact same as PR description
++    test = JsonTestModel(data={'foo': 'bar'})
++    test2 = JsonTestModel(data={'1111': 'bar'})
++    test.save()
++    test2.save()
++    
++    # Test the exact queries from PR description
++    c1 = JsonTestModel.objects.filter(data__has_key='foo').count()
++    c2 = JsonTestModel.objects.filter(data__has_key='1111').count()
++    
++    print("=== Original PR Test Case ===")
++    print(f"data__has_key='foo': {c1} (expected: 1)")
++    print(f"data__has_key='1111': {c2} (expected: 1)")
++    
++    success = (c1 == 1 and c2 == 1)
++    if success:
++        print("✅ Original PR test case PASSED")
++    else:
++        print("❌ Original PR test case FAILED")
++    
++    # Test has_keys and has_any_keys
++    print("\n=== Testing has_keys ===")
++    c3 = JsonTestModel.objects.filter(data__has_keys=['foo', '1111']).count()
++    c4 = JsonTestModel.objects.filter(data__has_keys=['foo']).count()
++    c5 = JsonTestModel.objects.filter(data__has_keys=['1111']).count()
++    
++    print(f"data__has_keys=['foo', '1111']: {c3} (expected: 0)")
++    print(f"data__has_keys=['foo']: {c4} (expected: 1)")
++    print(f"data__has_keys=['1111']: {c5} (expected: 1)")
++    
++    success_keys = (c3 == 0 and c4 == 1 and c5 == 1)
++    if success_keys:
++        print("✅ has_keys tests PASSED")
++    else:
++        print("❌ has_keys tests FAILED")
++    
++    print("\n=== Testing has_any_keys ===")
++    c6 = JsonTestModel.objects.filter(data__has_any_keys=['foo', '1111']).count()
++    c7 = JsonTestModel.objects.filter(data__has_any_keys['foo', 'nonexistent']).count()
++    c8 = JsonTestModel.objects.filter(data__has_any_keys['nonexistent1', 'nonexistent2']).count()
++    
++    print(f"data__has_any_keys=['foo', '1111']: {c6} (expected: 2)")
++    print(f"data__has_any_keys=['foo', 'nonexistent']: {c7} (expected: 1)")
++    print(f"data__has_any_keys=['nonexistent1', 'nonexistent2']: {c8} (expected: 0)")
++    
++    success_any = (c6 == 2 and c7 == 1 and c8 == 0)
++    if success_any:
++        print("✅ has_any_keys tests PASSED")
++    else:
++        print("❌ has_any_keys tests FAILED")
++    
++    # Test edge cases
++    print("\n=== Testing Edge Cases ===")
++    
++    # Test with various numeric string keys
++    test3 = JsonTestModel(data={'0': 'zero', '123': 'numbers', '456abc': 'mixed'})
++    test3.save()
++    
++    edge_cases = [
++        ('0', 1),
++        ('123', 1),
++        ('456abc', 1),
++        ('999', 0),
++    ]
++    
++    edge_success = True
++    for key, expected in edge_cases:
++        count = JsonTestModel.objects.filter(data__has_key=key).count()
++        print(f"data__has_key='{key}': {count} (expected: {expected})")
++        if count != expected:
++            edge_success = False
++    
++    if edge_success:
++        print("✅ Edge case tests PASSED")
++    else:
++        print("❌ Edge case tests FAILED")
++    
++    # Overall result
++    overall_success = success and success_keys and success_any and edge_success
++    print(f"\n=== OVERALL RESULT ===")
++    if overall_success:
++        print("✅ ALL TESTS PASSED - Fix is working correctly!")
++    else:
++        print("❌ SOME TESTS FAILED - Fix needs more work!")
++    
++    return overall_success
++
++if __name__ == '__main__':
++    test_has_key_fix()
+diff --git a/final_test_fixed.py b/final_test_fixed.py
+new file mode 100644
+index 0000000000..5f9e25ea65
+--- /dev/null
++++ b/final_test_fixed.py
+@@ -0,0 +1,128 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db import connection
++
++def test_has_key_fix():
++    """Test the has_key fix for numeric string keys"""
++    
++    # Create test model
++    class JsonTestModel(models.Model):
++        data = models.JSONField()
++        
++        class Meta:
++            app_label = 'test'
++    
++    # Create table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(JsonTestModel)
++    
++    # Insert test data - exact same as PR description
++    test = JsonTestModel(data={'foo': 'bar'})
++    test2 = JsonTestModel(data={'1111': 'bar'})
++    test.save()
++    test2.save()
++    
++    # Test the exact queries from PR description
++    c1 = JsonTestModel.objects.filter(data__has_key='foo').count()
++    c2 = JsonTestModel.objects.filter(data__has_key='1111').count()
++    
++    print("=== Original PR Test Case ===")
++    print(f"data__has_key='foo': {c1} (expected: 1)")
++    print(f"data__has_key='1111': {c2} (expected: 1)")
++    
++    success = (c1 == 1 and c2 == 1)
++    if success:
++        print("✅ Original PR test case PASSED")
++    else:
++        print("❌ Original PR test case FAILED")
++    
++    # Test has_keys and has_any_keys
++    print("\n=== Testing has_keys ===")
++    c3 = JsonTestModel.objects.filter(data__has_keys=['foo', '1111']).count()
++    c4 = JsonTestModel.objects.filter(data__has_keys=['foo']).count()
++    c5 = JsonTestModel.objects.filter(data__has_keys=['1111']).count()
++    
++    print(f"data__has_keys=['foo', '1111']: {c3} (expected: 0)")
++    print(f"data__has_keys=['foo']: {c4} (expected: 1)")
++    print(f"data__has_keys=['1111']: {c5} (expected: 1)")
++    
++    success_keys = (c3 == 0 and c4 == 1 and c5 == 1)
++    if success_keys:
++        print("✅ has_keys tests PASSED")
++    else:
++        print("❌ has_keys tests FAILED")
++    
++    print("\n=== Testing has_any_keys ===")
++    c6 = JsonTestModel.objects.filter(data__has_any_keys=['foo', '1111']).count()
++    c7 = JsonTestModel.objects.filter(data__has_any_keys=['foo', 'nonexistent']).count()
++    c8 = JsonTestModel.objects.filter(data__has_any_keys=['nonexistent1', 'nonexistent2']).count()
++    
++    print(f"data__has_any_keys=['foo', '1111']: {c6} (expected: 2)")
++    print(f"data__has_any_keys=['foo', 'nonexistent']: {c7} (expected: 1)")
++    print(f"data__has_any_keys=['nonexistent1', 'nonexistent2']: {c8} (expected: 0)")
++    
++    success_any = (c6 == 2 and c7 == 1 and c8 == 0)
++    if success_any:
++        print("✅ has_any_keys tests PASSED")
++    else:
++        print("❌ has_any_keys tests FAILED")
++    
++    # Test edge cases
++    print("\n=== Testing Edge Cases ===")
++    
++    # Test with various numeric string keys
++    test3 = JsonTestModel(data={'0': 'zero', '123': 'numbers', '456abc': 'mixed'})
++    test3.save()
++    
++    edge_cases = [
++        ('0', 1),
++        ('123', 1),
++        ('456abc', 1),
++        ('999', 0),
++    ]
++    
++    edge_success = True
++    for key, expected in edge_cases:
++        count = JsonTestModel.objects.filter(data__has_key=key).count()
++        print(f"data__has_key='{key}': {count} (expected: {expected})")
++        if count != expected:
++            edge_success = False
++    
++    if edge_success:
++        print("✅ Edge case tests PASSED")
++    else:
++        print("❌ Edge case tests FAILED")
++    
++    # Overall result
++    overall_success = success and success_keys and success_any and edge_success
++    print(f"\n=== OVERALL RESULT ===")
++    if overall_success:
++        print("✅ ALL TESTS PASSED - Fix is working correctly!")
++    else:
++        print("❌ SOME TESTS FAILED - Fix needs more work!")
++    
++    return overall_success
++
++if __name__ == '__main__':
++    test_has_key_fix()
+diff --git a/fix_compile_json_path.py b/fix_compile_json_path.py
+new file mode 100644
+index 0000000000..2768e4321e
+--- /dev/null
++++ b/fix_compile_json_path.py
+@@ -0,0 +1,37 @@
++# Read the current file
++with open('/testbed/django/db/models/fields/json.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the compile_json_path function
++old_function = '''def compile_json_path(key_transforms, include_root=True):
++    path = ["$"] if include_root else []
++    for key_transform in key_transforms:
++        try:
++            num = int(key_transform)
++        except ValueError:  # non-integer
++            path.append(".")
++            path.append(json.dumps(key_transform))
++        else:
++            path.append("[%s]" % num)
++    return "".join(path)'''
++
++new_function = '''def compile_json_path(key_transforms, include_root=True):
++    path = ["$"] if include_root else []
++    for key_transform in key_transforms:
++        # Only use bracket notation for actual integers, not for strings
++        # that can be converted to integers. In JSON objects, keys are always strings.
++        if isinstance(key_transform, int):
++            path.append("[%s]" % key_transform)
++        else:
++            path.append(".")
++            path.append(json.dumps(key_transform))
++    return "".join(path)'''
++
++# Replace the function
++content = content.replace(old_function, new_function)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/fields/json.py', 'w') as f:
++    f.write(content)
++
++print("Fixed compile_json_path function")
+diff --git a/original_test_case.py b/original_test_case.py
+new file mode 100644
+index 0000000000..f77cbedb3b
+--- /dev/null
++++ b/original_test_case.py
+@@ -0,0 +1,60 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Reproduce the exact test case from the PR description
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.test import TestCase
++
++# Reproduce the exact model from PR
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Reproduce the exact test setup
++test = JsonFieldHasKeyTest(data={'foo': 'bar'})
++test2 = JsonFieldHasKeyTest(data={'1111': 'bar'})
++test.save()
++test2.save()
++
++# Reproduce the exact test case
++print("Running the original test case from PR:")
++
++c1 = JsonFieldHasKeyTest.objects.filter(data__has_key='foo').count()
++c2 = JsonFieldHasKeyTest.objects.filter(data__has_key='1111').count()
++
++print(f"c1 (data__has_key='foo'): {c1}")
++print(f"c2 (data__has_key='1111'): {c2}")
++
++if c1 == 1 and c2 == 1:
++    print("✅ TEST PASSED: Both lookups work correctly")
++else:
++    print("❌ TEST FAILED:")
++    if c1 != 1:
++        print(f"  Expected c1=1, got c1={c1}")
++    if c2 != 1:
++        print(f"  Expected c2=1, got c2={c2}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5e45ab1943
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,73 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++
++# Create test model
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Test data
++test1 = JsonFieldHasKeyTest(data={'foo': 'bar'})
++test2 = JsonFieldHasKeyTest(data={'1111': 'bar'})
++test1.save()
++test2.save()
++
++# Test the lookups
++print("Testing has_key lookup:")
++
++# This should work (string key)
++c1 = JsonFieldHasKeyTest.objects.filter(data__has_key='foo').count()
++print(f"String key 'foo': {c1}")
++
++# This should work but fails (numeric key as string)
++c2 = JsonFieldHasKeyTest.objects.filter(data__has_key='1111').count()
++print(f"String key '1111': {c2}")
++
++# Let's also test with actual integer key
++test3 = JsonFieldHasKeyTest(data={1111: 'bar'})
++test3.save()
++c3 = JsonFieldHasKeyTest.objects.filter(data__has_key='1111').count()
++print(f"Integer key 1111 with string lookup '1111': {c3}")
++
++c4 = JsonFieldHasKeyTest.objects.filter(data__has_key=1111).count()
++print(f"Integer key 1111 with integer lookup 1111: {c4}")
++
++# Let's see what SQL is generated
++from django.db.models import fields
++from django.db.models.sql.compiler import SQLCompiler
++from django.db.models.lookups import HasKey
++from django.db.models.fields.json import HasKey
++
++# Create a lookup instance
++lookup = HasKey(JsonFieldHasKeyTest._meta.get_field('data'), '1111')
++print(f"\nLookup RHS: {lookup.rhs}")
++print(f"Lookup RHS type: {type(lookup.rhs)}")
+diff --git a/run_json_tests.py b/run_json_tests.py
+new file mode 100644
+index 0000000000..f268318823
+--- /dev/null
++++ b/run_json_tests.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.model_fields',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++django.setup()
++
++# Import the test classes
++from tests.model_fields.test_jsonfield import *
++from django.test import TestCase
++
++def run_test_class(test_class):
++    print(f"\n=== Running {test_class.__name__} ===")
++    suite = unittest.TestLoader().loadTestsFromTestCase(test_class)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    return result.wasSuccessful()
++
++import unittest
++
++# Run specific tests related to has_key lookups
++test_classes = []
++
++# Look for tests that might be related to has_key functionality
++import inspect
++for name, obj in inspect.getmembers(sys.modules['tests.model_fields.test_jsonfield']):
++    if inspect.isclass(obj) and issubclass(obj, TestCase) and 'JSON' in name:
++        test_classes.append(obj)
++
++print(f"Found test classes: {[cls.__name__ for cls in test_classes]}")
++
++# Run a few key test classes
++successful = True
++for test_class in test_classes[:3]:  # Run first 3 test classes to check for basic functionality
++    try:
++        success = run_test_class(test_class)
++        if not success:
++            successful = False
++    except Exception as e:
++        print(f"Error running {test_class.__name__}: {e}")
++        successful = False
++
++if successful:
++    print("\n✅ All tests passed successfully!")
++else:
++    print("\n❌ Some tests failed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3d353e001c
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,73 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++from django.db import connection
++
++# Create test model
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Test data
++test1 = JsonFieldHasKeyTest(data={'foo': 'bar'})
++test2 = JsonFieldHasKeyTest(data={'1111': 'bar'})
++test1.save()
++test2.save()
++
++print("Testing has_key lookup after fix:")
++
++# This should work (string key)
++c1 = JsonFieldHasKeyTest.objects.filter(data__has_key='foo').count()
++print(f"String key 'foo': {c1}")
++
++# This should now work (numeric key as string)
++c2 = JsonFieldHasKeyTest.objects.filter(data__has_key='1111').count()
++print(f"String key '1111': {c2}")
++
++# Let's see what SQL is generated now
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++query = Query(JsonFieldHasKeyTest)
++query.add_q(models.Q(data__has_key='1111'))
++
++compiler = SQLCompiler(query, connection, 'default')
++sql, params = compiler.as_sql()
++print(f"Generated SQL: {sql}")
++print(f"Generated params: {params}")
++
++# Let's test the compile_json_path function directly
++from django.db.models.fields.json import compile_json_path
++
++print("\nTesting compile_json_path function:")
++test_cases = ['1111', 'foo', 1111, '0', 0]
++for case in test_cases:
++    result = compile_json_path([case])
++    print(f"Input: {repr(case)} -> Output: {result}")
+diff --git a/test_has_key_lookups.py b/test_has_key_lookups.py
+new file mode 100644
+index 0000000000..6545a87c7c
+--- /dev/null
++++ b/test_has_key_lookups.py
+@@ -0,0 +1,97 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db import connection
++import unittest
++
++class TestJSONKeyLookups(unittest.TestCase):
++    
++    def setUp(self):
++        # Create test model
++        class JsonTestModel(models.Model):
++            data = models.JSONField()
++            
++            class Meta:
++                app_label = 'test'
++        
++        self.model = JsonTestModel
++        
++        # Create table
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(self.model)
++        
++        # Insert test data
++        self.model.objects.create(data={'foo': 'bar'})
++        self.model.objects.create(data={'1111': 'bar'})
++        self.model.objects.create(data={'foo': 'bar', '1111': 'baz'})
++        self.model.objects.create(data={'abc': 'def', '123': '456'})
++        self.model.objects.create(data={})
++    
++    def test_has_key_string_keys(self):
++        """Test has_key lookup with string keys"""
++        self.assertEqual(self.model.objects.filter(data__has_key='foo').count(), 2)
++        self.assertEqual(self.model.objects.filter(data__has_key='1111').count(), 2)
++        self.assertEqual(self.model.objects.filter(data__has_key='abc').count(), 1)
++        self.assertEqual(self.model.objects.filter(data__has_key='123').count(), 1)
++        self.assertEqual(self.model.objects.filter(data__has_key='nonexistent').count(), 0)
++    
++    def test_has_keys_multiple_keys(self):
++        """Test has_keys lookup with multiple keys"""
++        self.assertEqual(self.model.objects.filter(data__has_keys=['foo', '1111']).count(), 1)
++        self.assertEqual(self.model.objects.filter(data__has_keys=['foo', 'abc']).count(), 0)
++        self.assertEqual(self.model.objects.filter(data__has_keys=['1111']).count(), 2)
++        self.assertEqual(self.model.objects.filter(data__has_keys=['nonexistent']).count(), 0)
++    
++    def test_has_any_keys_multiple_keys(self):
++        """Test has_any_keys lookup with multiple keys"""
++        self.assertEqual(self.model.objects.filter(data__has_any_keys=['foo', '1111']).count(), 3)
++        self.assertEqual(self.model.objects.filter(data__has_any_keys['foo', 'abc']).count(), 2)
++        self.assertEqual(self.model.objects.filter(data__has_any_keys['abc', 'nonexistent']).count(), 1)
++        self.assertEqual(self.model.objects.filter(data__has_any_keys['nonexistent1', 'nonexistent2']).count(), 0)
++    
++    def test_edge_cases(self):
++        """Test edge cases"""
++        # Test with empty key
++        obj = self.model.objects.create(data={'': 'empty'})
++        self.assertEqual(self.model.objects.filter(data__has_key='').count(), 1)
++        
++        # Test with whitespace key
++        obj2 = self.model.objects.create(data={' ': 'space'})
++        self.assertEqual(self.model.objects.filter(data__has_key=' ').count(), 1)
++        
++        # Test with special characters
++        obj3 = self.model.objects.create(data={'!@#$%': 'special'})
++        self.assertEqual(self.model.objects.filter(data__has_key='!@#$%').count(), 1)
++
++def run_tests():
++    suite = unittest.TestLoader().loadTestsFromTestCase(TestJSONKeyLookups)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    return result.wasSuccessful()
++
++if __name__ == '__main__':
++    success = run_tests()
++    if success:
++        print("\n✅ All JSON key lookup tests passed!")
++    else:
++        print("\n❌ Some JSON key lookup tests failed!")
++        sys.exit(1)
+diff --git a/test_json_paths.py b/test_json_paths.py
+new file mode 100644
+index 0000000000..b7c673a991
+--- /dev/null
++++ b/test_json_paths.py
+@@ -0,0 +1,35 @@
++import sqlite3
++import json
++
++# Test SQLite JSON functions directly
++conn = sqlite3.connect(':memory:')
++conn.execute("CREATE TABLE test (data JSON)")
++
++# Test with string key '1111'
++conn.execute("INSERT INTO test (data) VALUES (?)", (json.dumps({'1111': 'bar'}),))
++
++# Test different JSON paths
++cursor = conn.cursor()
++
++# Test with bracket notation (for numeric keys)
++cursor.execute("SELECT JSON_TYPE(data, '$[1111]') FROM test")
++print("Bracket notation $[1111]:", cursor.fetchone())
++
++# Test with dot notation for string key  
++cursor.execute("SELECT JSON_TYPE(data, '$.\"1111\"') FROM test")
++print("Dot notation with quotes $.\"1111\":", cursor.fetchone())
++
++# Test with dot notation without quotes (should fail)
++cursor.execute("SELECT JSON_TYPE(data, '$.1111') FROM test")
++print("Dot notation without quotes $.1111:", cursor.fetchone())
++
++# Let's also test with actual numeric key
++conn.execute("INSERT INTO test (data) VALUES (?)", (json.dumps({1111: 'bar'}),))
++
++cursor.execute("SELECT JSON_TYPE(data, '$[1111]') FROM test WHERE rowid = 2")
++print("Bracket notation for actual numeric key $[1111]:", cursor.fetchone())
++
++cursor.execute("SELECT JSON_TYPE(data, '$.\"1111\"') FROM test WHERE rowid = 2")
++print("Dot notation for numeric key $.\"1111\":", cursor.fetchone())
++
++conn.close()
+diff --git a/test_mysql.py b/test_mysql.py
+new file mode 100644
+index 0000000000..ec2bb5108d
+--- /dev/null
++++ b/test_mysql.py
+@@ -0,0 +1,64 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for MySQL (if available)
++# Note: This test will only work if MySQL is actually available
++try:
++    import mysql.connector
++    mysql_available = True
++except ImportError:
++    mysql_available = False
++
++if mysql_available:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.mysql',
++                'NAME': 'test_db',
++                'USER': 'root',
++                'PASSWORD': '',
++                'HOST': 'localhost',
++                'PORT': '3306',
++                'OPTIONS': {
++                    'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
++                },
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++    
++    from django.db import models
++    from django.db.models import fields
++    from django.db import connection
++    
++    # Test MySQL JSON functions
++    cursor = connection.cursor()
++    
++    # Create test table
++    cursor.execute("""
++        CREATE TEMPORARY TABLE test_json (
++            data JSON
++        )
++    """)
++    
++    # Insert test data
++    import json
++    cursor.execute("INSERT INTO test_json (data) VALUES (%s)", (json.dumps({'1111': 'bar'}),))
++    
++    # Test different JSON paths
++    cursor.execute("SELECT JSON_CONTAINS_PATH(data, 'one', '$.\"1111\"') FROM test_json")
++    print("MySQL dot notation $.\"1111\":", cursor.fetchone())
++    
++    cursor.execute("SELECT JSON_CONTAINS_PATH(data, 'one', '$[1111]') FROM test_json")
++    print("MySQL bracket notation $[1111]:", cursor.fetchone())
++    
++else:
++    print("MySQL not available, skipping test")
+diff --git a/test_postgresql_behavior.py b/test_postgresql_behavior.py
+new file mode 100644
+index 0000000000..b34a29a4a6
+--- /dev/null
++++ b/test_postgresql_behavior.py
+@@ -0,0 +1,16 @@
++# Let's check how the current compile_json_path function behaves
++from django.db.models.fields.json import compile_json_path
++
++# Test cases that should behave differently
++test_cases = [
++    '1111',  # string that looks numeric
++    'foo',   # regular string
++    1111,    # actual integer
++    '0',     # zero as string
++    0,       # zero as integer
++]
++
++print("Current compile_json_path behavior:")
++for case in test_cases:
++    result = compile_json_path([case])
++    print(f"Input: {repr(case)} -> Output: {result}")
+diff --git a/verify_data.py b/verify_data.py
+new file mode 100644
+index 0000000000..8294fd4ccc
+--- /dev/null
++++ b/verify_data.py
+@@ -0,0 +1,62 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++from django.db import connection
++
++class JsonFieldHasKeyTest(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonFieldHasKeyTest)
++
++# Test data
++test1 = JsonFieldHasKeyTest(data={'foo': 'bar', '1111': 'numeric_string', 'baz': 'qux'})
++test2 = JsonFieldHasKeyTest(data={1111: 'actual_numeric', 'abc': 'def'})
++test3 = JsonFieldHasKeyTest(data={'0': 'zero_string', '123abc': 'mixed'})
++test1.save()
++test2.save()
++test3.save()
++
++print("Database contents:")
++for obj in JsonFieldHasKeyTest.objects.all():
++    print(f"ID {obj.id}: {obj.data}")
++
++print("\nChecking specific lookups:")
++
++# Check which objects have '1111' as string key
++print("Objects with data__has_key='1111':")
++for obj in JsonFieldHasKeyTest.objects.filter(data__has_key='1111'):
++    print(f"  ID {obj.id}: {obj.data}")
++
++# Check which objects have 1111 as numeric key
++print("Objects with data__has_key=1111:")
++for obj in JsonFieldHasKeyTest.objects.filter(data__has_key=1111):
++    print(f"  ID {obj.id}: {obj.data}")
++
++# Check has_keys with mixed types
++print("Objects with data__has_keys=['1111', 1111]:")
++for obj in JsonFieldHasKeyTest.objects.filter(data__has_keys=['1111', 1111]):
++    print(f"  ID {obj.id}: {obj.data}")
+diff --git a/verify_sql_generation.py b/verify_sql_generation.py
+new file mode 100644
+index 0000000000..4714996749
+--- /dev/null
++++ b/verify_sql_generation.py
+@@ -0,0 +1,80 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.models import fields
++from django.db import connection
++from django.db.models.fields.json import compile_json_path
++
++print("=== Verifying JSON Path Generation ===")
++
++# Test the compile_json_path function directly
++test_cases = [
++    ['1111'],    # numeric string key
++    ['foo'],     # regular string key
++    [1111],      # actual integer key
++    ['0'],       # zero string key
++    [0],         # zero integer key
++    ['123abc'],  # mixed alphanumeric
++]
++
++print("compile_json_path results:")
++for case in test_cases:
++    result = compile_json_path(case)
++    print(f"  Input: {case} -> Output: {result}")
++
++print("\n=== Generated SQL for different lookups ===")
++
++# Create test model
++class JsonTestModel(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(JsonTestModel)
++
++# Insert test data
++JsonTestModel.objects.create(data={'1111': 'bar'})
++JsonTestModel.objects.create(data={1111: 'bar'})
++
++# Test SQL generation for different keys
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++test_keys = ['1111', 1111, 'foo', '0']
++
++for key in test_keys:
++    query = Query(JsonTestModel)
++    query.add_q(models.Q(data__has_key=key))
++    
++    compiler = SQLCompiler(query, connection, 'default')
++    sql, params = compiler.as_sql()
++    print(f"\nKey: {repr(key)}")
++    print(f"SQL: {sql}")
++    print(f"Params: {params}")
++    
++    # Test the actual query to see if it works
++    count = JsonTestModel.objects.filter(data__has_key=key).count()
++    print(f"Results found: {count}")
++
++print("\n=== Verification Complete ===")

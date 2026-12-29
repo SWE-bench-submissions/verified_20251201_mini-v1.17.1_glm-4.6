@@ -1,0 +1,469 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index dafc11f995..00b74278fa 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -13,6 +13,7 @@ from django.forms.forms import BaseForm, DeclarativeFieldsMetaclass
+ from django.forms.formsets import BaseFormSet, formset_factory
+ from django.forms.utils import ErrorList
+ from django.forms.widgets import (
++    RadioSelect,
+     HiddenInput, MultipleHiddenInput, SelectMultiple,
+ )
+ from django.utils.text import capfirst, get_text_list
+@@ -1185,7 +1186,7 @@ class ModelChoiceField(ChoiceField):
+                  required=True, widget=None, label=None, initial=None,
+                  help_text='', to_field_name=None, limit_choices_to=None,
+                  **kwargs):
+-        if required and (initial is not None):
++        if required and (initial is not None or isinstance(widget, RadioSelect)):
+             self.empty_label = None
+         else:
+             self.empty_label = empty_label
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..c4ca88bff3
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,105 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect, Select
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test cases
++print("=== Final Verification Tests ===")
++
++# Case 1: blank=False + RadioSelect (MAIN FIX: should have no empty label)
++class Model1(models.Model):
++    fk = models.ForeignKey(TestModel, on_delete=models.SET_NULL, null=True, blank=False)
++    class Meta:
++        app_label = 'test_app'
++
++class Form1(ModelForm):
++    class Meta:
++        model = Model1
++        fields = ['fk']
++        widgets = {'fk': RadioSelect()}
++
++form1 = Form1()
++print(f"1. blank=False + RadioSelect: required={form1.fields['fk'].required}, empty_label={form1.fields['fk'].empty_label}")
++
++# Case 2: blank=False + Select (should still have empty label)
++class Form2(ModelForm):
++    class Meta:
++        model = Model1
++        fields = ['fk']
++        widgets = {'fk': Select()}
++
++form2 = Form2()
++print(f"2. blank=False + Select: required={form2.fields['fk'].required}, empty_label={form2.fields['fk'].empty_label}")
++
++# Case 3: blank=True + RadioSelect (should have empty label)
++class Model3(models.Model):
++    fk = models.ForeignKey(TestModel, on_delete=models.SET_NULL, null=True, blank=True)
++    class Meta:
++        app_label = 'test_app'
++
++class Form3(ModelForm):
++    class Meta:
++        model = Model3
++        fields = ['fk']
++        widgets = {'fk': RadioSelect()}
++
++form3 = Form3()
++print(f"3. blank=True + RadioSelect: required={form3.fields['fk'].required}, empty_label={form3.fields['fk'].empty_label}")
++
++# Case 4: blank=True + Select (should have empty label)
++class Form4(ModelForm):
++    class Meta:
++        model = Model3
++        fields = ['fk']
++        widgets = {'fk': Select()}
++
++form4 = Form4()
++print(f"4. blank=True + Select: required={form4.fields['fk'].required}, empty_label={form4.fields['fk'].empty_label}")
++
++# Summary
++print("\n=== Summary ===")
++all_good = True
++expected_cases = [
++    (form1.fields['fk'].required, form1.fields['fk'].empty_label is None),  # blank=False + RadioSelect: required, no empty label
++    (form2.fields['fk'].required, form2.fields['fk'].empty_label is not None),  # blank=False + Select: required, has empty label
++    (not form3.fields['fk'].required, form3.fields['fk'].empty_label is not None),  # blank=True + RadioSelect: not required, has empty label
++    (not form4.fields['fk'].required, form4.fields['fk'].empty_label is not None),  # blank=True + Select: not required, has empty label
++]
++
++for i, (expected_required, expected_empty) in enumerate(expected_cases, 1):
++    if expected_required and expected_empty:
++        print(f"Case {i}: PASS")
++    else:
++        print(f"Case {i}: FAIL")
++        all_good = False
++
++if all_good:
++    print("\nAll tests PASSED! The fix is working correctly.")
++else:
++    print("\nSome tests FAILED!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..8e4a83e03f
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,68 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect
++
++# Create test models
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create test form
++class TestRunForm(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test the rendering
++form = TestRunForm()
++print("Form field required:", form.fields['data_file'].required)
++print("Form field empty_label:", form.fields['data_file'].empty_label)
++
++# Let's see what choices are generated
++print("Choices:", list(form.fields['data_file'].choices))
++
++# Also test with blank=True
++class TestRun2(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRunForm2(ModelForm):
++    class Meta:
++        model = TestRun2
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++form2 = TestRunForm2()
++print("\nForm field required (blank=True):", form2.fields['data_file'].required)
++print("Form field empty_label (blank=True):", form2.fields['data_file'].empty_label)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..83582031bb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,84 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect, Select
++
++# Create test models
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test case 1: ForeignKey with blank=False + RadioSelect (should have no empty label)
++class TestRun1(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRunForm1(ModelForm):
++    class Meta:
++        model = TestRun1
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test case 2: ForeignKey with blank=False + Select (should have empty label)
++class TestRunForm2(ModelForm):
++    class Meta:
++        model = TestRun1
++        fields = ['data_file']
++        widgets = {'data_file': Select()}
++
++# Test case 3: ForeignKey with blank=True + RadioSelect (should have empty label)
++class TestRun3(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRunForm3(ModelForm):
++    class Meta:
++        model = TestRun3
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test all cases
++print("=== Test Case 1: blank=False + RadioSelect (should have empty_label=None) ===")
++form1 = TestRunForm1()
++print("Required:", form1.fields['data_file'].required)
++print("Empty label:", form1.fields['data_file'].empty_label)
++print("Widget:", type(form1.fields['data_file'].widget).__name__)
++
++print("\n=== Test Case 2: blank=False + Select (should have empty_label='---------') ===")
++form2 = TestRunForm2()
++print("Required:", form2.fields['data_file'].required)
++print("Empty label:", form2.fields['data_file'].empty_label)
++print("Widget:", type(form2.fields['data_file'].widget).__name__)
++
++print("\n=== Test Case 3: blank=True + RadioSelect (should have empty_label='---------') ===")
++form3 = TestRunForm3()
++print("Required:", form3.fields['data_file'].required)
++print("Empty label:", form3.fields['data_file'].empty_label)
++print("Widget:", type(form3.fields['data_file'].widget).__name__)
++
++print("\n=== All tests completed ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..1a2b1ccb05
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,83 @@
++import django
++from django.conf import settings
++from django.test import TestCase
++from django.db import models
++from django.forms import ModelForm, RadioSelect, Select
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestForeignKeyBlankFalse(models.Model):
++    foreign_key = models.ForeignKey(TestModel, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestForeignKeyBlankTrue(models.Model):
++    foreign_key = models.ForeignKey(TestModel, on_delete=models.SET_NULL, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class RadioSelectEmptyLabelTest(TestCase):
++    def test_radio_select_with_blank_false_has_no_empty_label(self):
++        """Test that RadioSelect with blank=False has empty_label=None"""
++        class TestForm(ModelForm):
++            class Meta:
++                model = TestForeignKeyBlankFalse
++                fields = ['foreign_key']
++                widgets = {'foreign_key': RadioSelect()}
++        
++        form = TestForm()
++        self.assertTrue(form.fields['foreign_key'].required)
++        self.assertIsNone(form.fields['foreign_key'].empty_label)
++    
++    def test_select_with_blank_false_has_empty_label(self):
++        """Test that Select with blank=False still has empty_label"""
++        class TestForm(ModelForm):
++            class Meta:
++                model = TestForeignKeyBlankFalse
++                fields = ['foreign_key']
++                widgets = {'foreign_key': Select()}
++        
++        form = TestForm()
++        self.assertTrue(form.fields['foreign_key'].required)
++        self.assertEqual(form.fields['foreign_key'].empty_label, '---------')
++    
++    def test_radio_select_with_blank_true_has_empty_label(self):
++        """Test that RadioSelect with blank=True has empty_label"""
++        class TestForm(ModelForm):
++            class Meta:
++                model = TestForeignKeyBlankTrue
++                fields = ['foreign_key']
++                widgets = {'foreign_key': RadioSelect()}
++        
++        form = TestForm()
++        self.assertFalse(form.fields['foreign_key'].required)
++        self.assertEqual(form.fields['foreign_key'].empty_label, '---------')
++
++if __name__ == '__main__':
++    import unittest
++    unittest.main()
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..3a20cea6e8
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,78 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect
++
++# Recreate the exact scenario from the PR description
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRunForm(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test the form
++form = TestRunForm()
++
++print("=== PR Scenario Test ===")
++print(f"Field required: {form.fields['data_file'].required}")
++print(f"Field empty_label: {form.fields['data_file'].empty_label}")
++print(f"Widget type: {type(form.fields['data_file'].widget).__name__}")
++
++# Check the expected behavior from the PR description
++# "there should be no checked option for RadioSelect's <input> tags when rendering a new form from a model if blank is not a valid selection."
++if form.fields['data_file'].empty_label is None:
++    print("SUCCESS: No blank option will be rendered for RadioSelect with blank=False")
++else:
++    print("FAILURE: Blank option will still be rendered")
++
++# Test rendering to confirm no blank option
++from django.template import Template, Context
++
++template_str = """
++{% for choice in form.data_file %}
++{{ choice.tag }} {{ choice.choice_label }}
++{% endfor %}
++"""
++template = Template(template_str)
++context = Context({'form': form})
++rendered = template.render(context)
++
++print("\nRendered HTML:")
++print(rendered)
++
++if 'value=""' not in rendered:
++    print("SUCCESS: No empty value option in rendered HTML")
++else:
++    print("FAILURE: Empty value option found in rendered HTML")

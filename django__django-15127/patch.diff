@@ -1,0 +1,278 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..279b1d3884
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings FIRST before any imports that use settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.messages',
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MESSAGE_TAGS={
++        10: 'debug',
++        20: 'info', 
++        25: 'success',
++        30: 'warning',
++        40: 'error',
++    }
++)
++django.setup()
++
++# Now we can import Django components
++from django.test import override_settings
++from django.contrib.messages.storage.base import Message
++
++def test_comprehensive():
++    """Test various scenarios"""
++    print("=== Comprehensive Test ===")
++    
++    # Test 1: Default settings
++    msg = Message(20, "Test info message")
++    print(f"1. Default level_tag: '{msg.level_tag}' (expected: 'info')")
++    
++    # Test 2: Override with custom tags
++    with override_settings(MESSAGE_TAGS={
++        10: 'custom-debug',
++        20: 'custom-info',
++        25: 'custom-success', 
++        30: 'custom-warning',
++        40: 'custom-error',
++    }):
++        msg_override = Message(20, "Test overridden message")
++        print(f"2. Overridden level_tag: '{msg_override.level_tag}' (expected: 'custom-info')")
++    
++    # Test 3: Test after override (should return to default)
++    msg_after = Message(25, "Test after override")
++    print(f"3. After override level_tag: '{msg_after.level_tag}' (expected: 'success')")
++    
++    # Test 4: Override with missing level (should use default for missing levels)
++    with override_settings(MESSAGE_TAGS={
++        20: 'only-info',
++        30: 'only-warning',
++    }):
++        msg_missing = Message(40, "Test missing level")
++        print(f"4. Missing level_tag: '{msg_missing.level_tag}' (expected: 'error' - default)")
++        msg_present = Message(20, "Test present level")
++        print(f"5. Present level_tag: '{msg_present.level_tag}' (expected: 'only-info')")
++    
++    # Test 5: Override with empty MESSAGE_TAGS (should use all defaults)
++    with override_settings(MESSAGE_TAGS={}):
++        msg_empty = Message(20, "Test empty tags")
++        print(f"6. Empty tags level_tag: '{msg_empty.level_tag}' (expected: 'info' - default)")
++    
++    print("\nAll tests completed!")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/django/contrib/messages/storage/base.py b/django/contrib/messages/storage/base.py
+index 01422066a6..e87be08bb0 100644
+--- a/django/contrib/messages/storage/base.py
++++ b/django/contrib/messages/storage/base.py
+@@ -1,6 +1,7 @@
+ from django.conf import settings
+ from django.contrib.messages import constants, utils
+ 
++# LEVEL_TAGS is now computed dynamically - kept for test compatibility
+ LEVEL_TAGS = utils.get_level_tags()
+ 
+ 
+@@ -38,7 +39,7 @@ class Message:
+ 
+     @property
+     def level_tag(self):
+-        return LEVEL_TAGS.get(self.level, '')
++        return utils.get_level_tags().get(self.level, '')
+ 
+ 
+ class BaseStorage:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e6b81f6622
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings FIRST before any imports that use settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.messages',
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MESSAGE_TAGS={
++        10: 'debug',
++        20: 'info', 
++        25: 'success',
++        30: 'warning',
++        40: 'error',
++    }
++)
++django.setup()
++
++# Now we can import Django components
++from django.test import TestCase, override_settings
++from django.contrib.messages.storage.base import Message
++
++def test_current_behavior():
++    """Test current behavior to show the issue"""
++    print("=== Testing current behavior ===")
++    
++    # Create a message with default settings
++    msg = Message(20, "Test info message")
++    print(f"Default level_tag: '{msg.level_tag}'")
++    
++    # Now test with override_settings
++    with override_settings(MESSAGE_TAGS={
++        10: 'custom-debug',
++        20: 'custom-info',
++        25: 'custom-success', 
++        30: 'custom-warning',
++        40: 'custom-error',
++    }):
++        msg_override = Message(20, "Test overridden message")
++        print(f"Overridden level_tag: '{msg_override.level_tag}'")
++        
++        # This should show 'custom-info' but will likely show 'info' due to the bug
++        
++    print()
++
++if __name__ == '__main__':
++    test_current_behavior()
+diff --git a/test_assignment.py b/test_assignment.py
+new file mode 100644
+index 0000000000..38d69b51b0
+--- /dev/null
++++ b/test_assignment.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings FIRST
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.messages',
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MESSAGE_TAGS={
++        10: 'debug',
++        20: 'info', 
++        25: 'success',
++        30: 'warning',
++        40: 'error',
++    }
++)
++django.setup()
++
++# Test the LEVEL_TAGS assignment mechanism
++from django.contrib.messages.storage import base
++from django.contrib.messages.storage.base import Message
++
++print("=== Testing LEVEL_TAGS assignment mechanism ===")
++
++# Test original functionality
++msg1 = Message(20, "Test message")
++print(f"1. Original level_tag: '{msg1.level_tag}' (expected: 'info')")
++
++# Test assignment like the test infrastructure does
++base.LEVEL_TAGS = {20: 'assigned-info', 30: 'assigned-warning'}
++msg2 = Message(20, "Test after assignment")
++print(f"2. After assignment level_tag: '{msg2.level_tag}' (expected: 'assigned-info')")
++
++# Test that other levels use defaults
++msg3 = Message(40, "Test other level")
++print(f"3. Other level level_tag: '{msg3.level_tag}' (expected: 'error' - default)")
++
+diff --git a/test_core_functionality.py b/test_core_functionality.py
+new file mode 100644
+index 0000000000..2693800a13
+--- /dev/null
++++ b/test_core_functionality.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings FIRST
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=[
++        'django.contrib.messages',
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    MESSAGE_TAGS={
++        10: 'debug',
++        20: 'info', 
++        25: 'success',
++        30: 'warning',
++        40: 'error',
++    }
++)
++django.setup()
++
++# Test the core fix for @override_settings
++from django.test import override_settings
++from django.contrib.messages.storage.base import Message
++
++print("=== Testing core @override_settings functionality ===")
++
++def test_override_settings():
++    # Test 1: Default behavior
++    msg1 = Message(20, "Test message 1")
++    print(f"1. Default: '{msg1.level_tag}' (expected: 'info')")
++    
++    # Test 2: Inside override_settings
++    with override_settings(MESSAGE_TAGS={20: 'custom-info'}):
++        msg2 = Message(20, "Test message 2")
++        print(f"2. Override: '{msg2.level_tag}' (expected: 'custom-info')")
++    
++    # Test 3: After override_settings (should revert)
++    msg3 = Message(20, "Test message 3")
++    print(f"3. After: '{msg3.level_tag}' (expected: 'info')")
++
++test_override_settings()
++
++print("\n=== Testing nested overrides ===")
++
++def test_nested_overrides():
++    with override_settings(MESSAGE_TAGS={20: 'outer-info'}):
++        msg_outer = Message(20, "Outer message")
++        print(f"4. Outer: '{msg_outer.level_tag}' (expected: 'outer-info')")
++        
++        with override_settings(MESSAGE_TAGS={20: 'inner-info'}):
++            msg_inner = Message(20, "Inner message")
++            print(f"5. Inner: '{msg_inner.level_tag}' (expected: 'inner-info')")
++        
++        msg_after_inner = Message(20, "After inner")
++        print(f"6. After inner: '{msg_after_inner.level_tag}' (expected: 'outer-info')")
++
++test_nested_overrides()
++
++print("\nAll core functionality tests completed!")

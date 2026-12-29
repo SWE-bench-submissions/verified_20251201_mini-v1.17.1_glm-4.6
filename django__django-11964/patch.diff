@@ -1,0 +1,339 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index 0a5e5ff673..487175c814 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -431,14 +431,14 @@ class Model(metaclass=ModelBase):
+             for val, field in zip(args, fields_iter):
+                 if val is _DEFERRED:
+                     continue
+-                _setattr(self, field.attname, val)
++                from django.db.models.enums import Choices; _setattr(self, field.attname, field.to_python(val) if isinstance(val, Choices) else val)
+         else:
+             # Slower, kwargs-ready version.
+             fields_iter = iter(opts.fields)
+             for val, field in zip(args, fields_iter):
+                 if val is _DEFERRED:
+                     continue
+-                _setattr(self, field.attname, val)
++                from django.db.models.enums import Choices; _setattr(self, field.attname, field.to_python(val) if isinstance(val, Choices) else val)
+                 kwargs.pop(field.name, None)
+ 
+         # Now we're left with the unprocessed fields that *must* come from
+@@ -482,7 +482,7 @@ class Model(metaclass=ModelBase):
+                     _setattr(self, field.name, rel_obj)
+             else:
+                 if val is not _DEFERRED:
+-                    _setattr(self, field.attname, val)
++                    from django.db.models.enums import Choices; _setattr(self, field.attname, field.to_python(val) if isinstance(val, Choices) else val)
+ 
+         if kwargs:
+             property_names = opts._property_names
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index d610dc86f0..6065cda09f 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1009,7 +1009,7 @@ class CharField(Field):
+ 
+     def to_python(self, value):
+         if isinstance(value, str) or value is None:
+-            return value
++            from django.db.models.enums import Choices; return value.value if isinstance(value, Choices) and hasattr(value, "value") else value
+         return str(value)
+ 
+     def get_prep_value(self, value):
+@@ -1769,6 +1769,14 @@ class IntegerField(Field):
+     def to_python(self, value):
+         if value is None:
+             return value
++        # Check if it's a Choices enum that needs special handling
++        from django.db.models.enums import Choices
++        if isinstance(value, Choices) and hasattr(value, 'value'):
++            return value.value
++        # Check if it's a Choices enum that needs special handling
++        from django.db.models.enums import Choices
++        if isinstance(value, Choices) and hasattr(value, 'value'):
++            return value.value
+         try:
+             return int(value)
+         except (TypeError, ValueError):
+diff --git a/fix_charfield.py b/fix_charfield.py
+new file mode 100644
+index 0000000000..1706692bd7
+--- /dev/null
++++ b/fix_charfield.py
+@@ -0,0 +1,19 @@
++import re
++
++# Read the file with UTF-8 encoding
++with open('./django/db/models/fields/__init__.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Find the CharField's to_python method and replace it
++pattern = r'(class CharField\(Field\):.*?def to_python\(self, value\):\s*\n)(\s*if isinstance\(value, str\) or value is None:\s*\n\s*return value\s*\n\s*return str\(value\))'
++
++replacement = r'\1        if isinstance(value, str) or value is None:\n            # Check if it\'s a Choices enum that needs special handling\n            from django.db.models.enums import Choices\n            if isinstance(value, Choices) and hasattr(value, \'value\'):\n                return value.value\n            return value\n        return str(value)'
++
++# Use re.DOTALL to make . match newlines
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write back to file
++with open('./django/db/models/fields/__init__.py', 'w', encoding='utf-8') as f:
++    f.write(new_content)
++
++print("CharField to_python method updated successfully")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c3eb29016c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,75 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class TextChoice(models.TextChoices):
++    FIRST = "first", _("First choice")
++    SECOND = "second", _("Second choice")
++
++class IntChoice(models.IntegerChoices):
++    LOW = 1, _("Low priority")
++    MEDIUM = 2, _("Medium priority")
++    HIGH = 3, _("High priority")
++
++class TestModel(models.Model):
++    text_field = models.CharField(max_length=10, choices=TextChoice.choices, null=True, blank=True)
++    int_field = models.IntegerField(choices=IntChoice.choices, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Testing TextChoices ===")
++obj1 = TestModel.objects.create(text_field=TextChoice.FIRST, int_field=IntChoice.HIGH)
++print(f"Created text_field: {repr(obj1.text_field)} (type: {type(obj1.text_field)})")
++print(f"Created int_field: {repr(obj1.int_field)} (type: {type(obj1.int_field)})")
++
++retrieved1 = TestModel.objects.last()
++print(f"Retrieved text_field: {repr(retrieved1.text_field)} (type: {type(retrieved1.text_field)})")
++print(f"Retrieved int_field: {repr(retrieved1.int_field)} (type: {type(retrieved1.int_field)})")
++
++print("\n=== Testing with direct string/int values ===")
++obj2 = TestModel.objects.create(text_field="second", int_field=1)
++print(f"Created text_field: {repr(obj2.text_field)} (type: {type(obj2.text_field)})")
++print(f"Created int_field: {repr(obj2.int_field)} (type: {type(obj2.int_field)})")
++
++retrieved2 = TestModel.objects.last()
++print(f"Retrieved text_field: {repr(retrieved2.text_field)} (type: {type(retrieved2.text_field)})")
++print(f"Retrieved int_field: {repr(retrieved2.int_field)} (type: {type(retrieved2.int_field)})")
++
++print("\n=== Testing with None values ===")
++obj3 = TestModel.objects.create(text_field=None, int_field=None)
++print(f"Created text_field: {repr(obj3.text_field)} (type: {type(obj3.text_field)})")
++print(f"Created int_field: {repr(obj3.int_field)} (type: {type(obj3.int_field)})")
++
++retrieved3 = TestModel.objects.last()
++print(f"Retrieved text_field: {repr(retrieved3.text_field)} (type: {type(retrieved3.text_field)})")
++print(f"Retrieved int_field: {repr(retrieved3.int_field)} (type: {type(retrieved3.int_field)})")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/test_enum_detection.py b/test_enum_detection.py
+new file mode 100644
+index 0000000000..2f45f60107
+--- /dev/null
++++ b/test_enum_detection.py
+@@ -0,0 +1,41 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++import enum
++
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++
++enum_value = MyChoice.FIRST_CHOICE
++
++print(f"Enum value: {enum_value}")
++print(f"Type: {type(enum_value)}")
++print(f"Is instance of str: {isinstance(enum_value, str)}")
++print(f"Is instance of enum.Enum: {isinstance(enum_value, enum.Enum)}")
++print(f"Has .value attribute: {hasattr(enum_value, 'value')}")
++print(f".value: {enum_value.value}")
++
++# Test different detection methods
++from django.db.models.enums import Choices, TextChoices, IntegerChoices
++print(f"\nIs instance of Choices: {isinstance(enum_value, Choices)}")
++print(f"Is instance of TextChoices: {isinstance(enum_value, TextChoices)}")
+diff --git a/test_enum_issue.py b/test_enum_issue.py
+new file mode 100644
+index 0000000000..27ef171a90
+--- /dev/null
++++ b/test_enum_issue.py
+@@ -0,0 +1,58 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++    SECOND_CHOICE = "second", _("The second choice, it is")
++
++class MyObject(models.Model):
++    my_str_value = models.CharField(max_length=10, choices=MyChoice.choices)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(MyObject)
++
++# Test the issue
++print("Creating object with enum value...")
++my_object = MyObject.objects.create(my_str_value=MyChoice.FIRST_CHOICE)
++
++print(f"Type of my_str_value: {type(my_object.my_str_value)}")
++print(f"Value of my_str_value: {repr(my_object.my_str_value)}")
++print(f"String representation: {str(my_object.my_str_value)}")
++
++print("\nRetrieving object...")
++retrieved_object = MyObject.objects.last()
++print(f"Type of my_str_value: {type(retrieved_object.my_str_value)}")
++print(f"Value of my_str_value: {repr(retrieved_object.my_str_value)}")
++print(f"String representation: {str(retrieved_object.my_str_value)}")
++
++print(f"\nExpected string: 'first'")
++print(f"Created object str matches: {str(my_object.my_str_value) == 'first'}")
++print(f"Retrieved object str matches: {str(retrieved_object.my_str_value) == 'first'}")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..cfc7591151
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,12 @@
++SECRET_KEY = 'test-secret-key'
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'tests.model_fields',
++]
+diff --git a/test_to_python.py b/test_to_python.py
+new file mode 100644
+index 0000000000..e890fc8a9a
+--- /dev/null
++++ b/test_to_python.py
+@@ -0,0 +1,40 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class MyChoice(models.TextChoices):
++    FIRST_CHOICE = "first", _("The first choice, it is")
++
++field = models.CharField(max_length=10, choices=MyChoice.choices)
++enum_value = MyChoice.FIRST_CHOICE
++
++print(f"Enum value: {enum_value}")
++print(f"Type: {type(enum_value)}")
++print(f"String representation: {str(enum_value)}")
++print(f"Value: {enum_value.value}")
++
++result = field.to_python(enum_value)
++print(f"\nAfter to_python:")
++print(f"Result: {result}")
++print(f"Type: {type(result)}")
++print(f"String representation: {str(result)}")

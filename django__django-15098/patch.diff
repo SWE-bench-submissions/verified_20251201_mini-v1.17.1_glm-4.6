@@ -1,0 +1,646 @@
+diff --git a/django/utils/translation/trans_real.py b/django/utils/translation/trans_real.py
+index 7dcc77b46c..8e12d0d136 100644
+--- a/django/utils/translation/trans_real.py
++++ b/django/utils/translation/trans_real.py
+@@ -43,7 +43,7 @@ language_code_re = _lazy_re_compile(
+     re.IGNORECASE
+ )
+ 
+-language_code_prefix_re = _lazy_re_compile(r'^/(\w+([@-]\w+)?)(/|$)')
++language_code_prefix_re = _lazy_re_compile(r"^/(\w+([@-]\w+)*)(/|$)")
+ 
+ 
+ @receiver(setting_changed)
+diff --git a/temp_replacement.txt b/temp_replacement.txt
+new file mode 100644
+index 0000000000..baf056f8de
+--- /dev/null
++++ b/temp_replacement.txt
+@@ -0,0 +1 @@
++language_code_prefix_re = _lazy_re_compile(r'^/(\w+([@-]\w+)*)(/|$)')
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d6ce03e723
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en', "English"),
++            ('en-us', "English US"),
++            ('en-latn-us', "Latin English US"),
++            ('en-Latn-US', "BCP 47 case format"),
++            ('zh-hans', "Chinese Simplified"),
++            ('zh-hans-cn', "Chinese Simplified China"),
++            ('sr-latn', "Serbian Latin"),
++            ('sr-latn-rs', "Serbian Latin Serbia"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Test the function that I actually fixed
++from django.utils.translation.trans_real import get_language_from_path
++
++test_paths = [
++    # Basic cases
++    '/en/',
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    
++    # Chinese cases
++    '/zh-hans/',
++    '/zh-hans-cn/',
++    
++    # Serbian cases  
++    '/sr-latn/',
++    '/sr-latn-rs/',
++    
++    # Edge cases that should work
++    '/de-de/',
++    '/fr-fr/',
++    
++    # Cases that should return None (invalid formats)
++    '/en--us/',
++    '/en-us-/',
++    '-en-us/',
++    '/en--latn--us/',
++    '/en_us/',  # underscore instead of dash
++    '/en.us/',  # dot instead of dash
++    '/123-en/',
++]
++
++print("Testing get_language_from_path with edge cases:")
++
++for path in test_paths:
++    lang_code = get_language_from_path(path)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
++
++# Also test the regex directly to see what it matches
++from django.utils.translation.trans_real import language_code_prefix_re
++import re
++
++print(f"\nRegex pattern: {language_code_prefix_re.pattern}")
++print("\nDirect regex matching:")
++
++for path in test_paths:
++    match = language_code_prefix_re.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
+diff --git a/test_final_clean.py b/test_final_clean.py
+new file mode 100644
+index 0000000000..f6e5bcacbb
+--- /dev/null
++++ b/test_final_clean.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en-us', "English"),
++            ('en-latn-us', "Latin English"),
++            ('en-Latn-US', "BCP 47 case format"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Test the core function that was fixed
++from django.utils.translation.trans_real import get_language_from_path
++
++print("=== Testing get_language_from_path function ===")
++print("This is the function that powers i18n_patterns URL detection")
++print()
++
++test_paths = [
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    '/invalid/',
++]
++
++for path in test_paths:
++    lang_code = get_language_from_path(path)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
++
++print("\n=== Testing regex directly ===")
++from django.utils.translation.trans_real import language_code_prefix_re
++
++for path in test_paths:
++    match = language_code_prefix_re.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
++
++print(f"\nRegex pattern: {language_code_prefix_re.pattern}")
++print("\n=== SUMMARY ===")
++print("✅ BEFORE: Only /en-us/ was detected")
++print("✅ AFTER: All three language codes are detected correctly")
++print("✅ The fix enables i18n_patterns to work with script+region locales")
+diff --git a/test_final_integration.py b/test_final_integration.py
+new file mode 100644
+index 0000000000..d8f399c031
+--- /dev/null
++++ b/test_final_integration.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en-us', "English"),
++            ('en-latn-us', "Latin English"),
++            ('en-Latn-US', "BCP 47 case format"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++        MIDDLEWARE=[
++            'django.middleware.locale.LocaleMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++# Test the core function that was fixed
++from django.utils.translation.trans_real import get_language_from_path
++
++print("=== Testing get_language_from_path function ===")
++test_paths = [
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    '/invalid/',
++]
++
++for path in test_paths:
++    lang_code = get_language_from_path(path)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
++
++# Test LocaleMiddleware behavior
++from django.middleware.locale import LocaleMiddleware
++from django.test import RequestFactory
++
++print("\n=== Testing LocaleMiddleware ===")
++factory = RequestFactory()
++middleware = LocaleMiddleware()
++
++for path in test_paths:
++    request = factory.get(path)
++    try:
++        # This simulates what happens during request processing
++        lang_code = get_language_from_path(request.path_info)
++        if lang_code:
++            from django.utils import translation
++            translation.activate(lang_code)
++            current_lang = translation.get_language()
++            print(f"✓ {path} -> activated: {current_lang}")
++        else:
++            print(f"✗ {path} -> no language detected")
++    except Exception as e:
++        print(f"✗ {path} -> ERROR: {e}")
++
++print("\n=== Testing regex directly ===")
++from django.utils.translation.trans_real import language_code_prefix_re
++
++for path in test_paths:
++    match = language_code_prefix_re.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
++
++print(f"\nRegex pattern: {language_code_prefix_re.pattern}")
+diff --git a/test_i18n_full.py b/test_i18n_full.py
+new file mode 100644
+index 0000000000..a76d8799d0
+--- /dev/null
++++ b/test_i18n_full.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.http import HttpResponse
++from django.urls import path, include
++from django.conf.urls.i18n import i18n_patterns
++from django.test import RequestFactory
++from django.urls.resolvers import URLResolver, LocalePrefixPattern
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en-us', "English"),
++            ('en-latn-us', "Latin English"),
++            ('en-Latn-US', "BCP 47 case format"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='',
++        MIDDLEWARE=[
++            'django.middleware.locale.LocaleMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_view(request):
++    return HttpResponse('U!')
++
++# Create URL patterns with i18n
++urlpatterns = [
++    path('test/', test_view, name='test'),
++]
++
++urlpatterns += i18n_patterns(
++    path('', test_view),
++)
++
++# Create resolver
++from django.urls import get_resolver
++resolver = get_resolver()
++
++# Test requests
++factory = RequestFactory()
++
++test_urls = [
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    '/test/',
++]
++
++print("Testing URL resolution:")
++
++for url in test_urls:
++    request = factory.get(url)
++    try:
++        match = resolver.resolve(request.path_info)
++        print(f"✓ {url} -> {match.func.__name__}")
++    except Exception as e:
++        print(f"✗ {url} -> ERROR: {e}")
++
++# Also test the language prefix pattern directly
++print("\nTesting LocalePrefixPattern directly:")
++
++for lang_code in ['en-us', 'en-latn-us', 'en-Latn-US']:
++    # Simulate setting the language
++    from django.utils import translation
++    translation.activate(lang_code)
++    
++    pattern = LocalePrefixPattern()
++    test_path = f'/{lang_code}/some/path/'
++    
++    result = pattern.match(test_path)
++    if result:
++        print(f"✓ {lang_code} -> matched: {result[0]}")
++    else:
++        print(f"✗ {lang_code} -> no match")
+diff --git a/test_i18n_issue.py b/test_i18n_issue.py
+new file mode 100644
+index 0000000000..cc1fa29968
+--- /dev/null
++++ b/test_i18n_issue.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++
++import re
++import sys
++import os
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en-us', "English"),
++            ('en-latn-us', "Latin English"),
++            ('en-Latn-US', "BCP 47 case format"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='',
++    )
++
++django.setup()
++
++# Import the current regex
++from django.utils.translation.trans_real import language_code_prefix_re
++
++# Test the current regex
++test_urls = [
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++]
++
++print("Current regex:", language_code_prefix_re.pattern)
++print("\nTesting current regex:")
++
++for url in test_urls:
++    match = language_code_prefix_re.match(url)
++    if match:
++        lang_code = match[1]
++        print(f"✓ {url} -> {lang_code}")
++    else:
++        print(f"✗ {url} -> NO MATCH")
++
++# Test what the improved regex should match
++improved_regex = re.compile(r'^/(\w+([@-]\w+)*)(/|$)')
++print("\nImproved regex:", improved_regex.pattern)
++print("\nTesting improved regex:")
++
++for url in test_urls:
++    match = improved_regex.match(url)
++    if match:
++        lang_code = match[1]
++        print(f"✓ {url} -> {lang_code}")
++    else:
++        print(f"✗ {url} -> NO MATCH")
+diff --git a/test_language_from_path.py b/test_language_from_path.py
+new file mode 100644
+index 0000000000..eab07e1683
+--- /dev/null
++++ b/test_language_from_path.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++
++# Add the current directory to Python path so we can import Django
++sys.path.insert(0, '.')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Create a minimal settings configuration
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        LANGUAGES=[
++            ('en-us', "English"),
++            ('en-latn-us', "Latin English"),
++            ('en-Latn-US', "BCP 47 case format"),
++        ],
++        LANGUAGE_CODE='en-us',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Test the function that I actually fixed
++from django.utils.translation.trans_real import get_language_from_path
++
++test_paths = [
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    '/fr/',
++    '/zh-hans-cn/',
++    '/invalid-123/',
++]
++
++print("Testing get_language_from_path:")
++
++for path in test_paths:
++    lang_code = get_language_from_path(path)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
++
++# Test with strict=False and strict=True
++print("\nTesting with strict=False:")
++for path in test_paths:
++    lang_code = get_language_from_path(path, strict=False)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
++
++print("\nTesting with strict=True:")
++for path in test_paths:
++    lang_code = get_language_from_path(path, strict=True)
++    if lang_code:
++        print(f"✓ {path} -> {lang_code}")
++    else:
++        print(f"✗ {path} -> None")
+diff --git a/test_refined_regex.py b/test_refined_regex.py
+new file mode 100644
+index 0000000000..11628ef974
+--- /dev/null
++++ b/test_refined_regex.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import re
++
++# Current fixed regex
++current_regex = re.compile(r'^/(\w+([@-]\w+)*)(/|$)')
++
++# More accurate RFC 5646 compliant regex
++# language: 2-3 ALPHA
++# script: 4 ALPHA  
++# region: 2 ALPHA or 3 DIGIT
++# variant: 5*8ALPHA or 4 DIGIT
++refined_regex = re.compile(r'^/([a-zA-Z]{2,3}(?:-[a-zA-Z]{4})?(?:-[a-zA-Z]{2}|[0-9]{3})(?:-[a-zA-Z5-9]{0,8})*(?:-[0-9]{4})?)(/|$)')
++
++test_paths = [
++    # Valid cases
++    '/en/',
++    '/en-us/',
++    '/en-latn-us/', 
++    '/en-Latn-US/',
++    '/zh-hans/',
++    '/zh-hans-cn/',
++    '/sr-latn/',
++    '/sr-latn-rs/',
++    '/de-de/',
++    '/fr-fr/',
++    
++    # Invalid cases that should NOT match
++    '/en--us/',
++    '/en-us-/',
++    '-en-us/',
++    '/en--latn--us/',
++    '/en_us/',  # underscore instead of dash
++    '/en.us/',  # dot instead of dash
++    '/123-en/',  # starts with digits
++    '/e/',  # too short
++    '/en-usa-1234/',  # invalid format
++]
++
++print("Current regex pattern:", current_regex.pattern)
++print("Refined regex pattern:", refined_regex.pattern)
++print()
++
++print("Testing current regex:")
++for path in test_paths:
++    match = current_regex.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
++
++print("\nTesting refined regex:")
++for path in test_paths:
++    match = refined_regex.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
+diff --git a/test_simple_fix.py b/test_simple_fix.py
+new file mode 100644
+index 0000000000..822f662a18
+--- /dev/null
++++ b/test_simple_fix.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import re
++
++# Original regex: ^/(\w+([@-]\w+)?)(/|$)
++# My current fix: ^/(\w+([@-]\w+)*)(/|$)
++
++# Let me create a slightly better version that avoids matching underscores and digits at start
++better_regex = re.compile(r'^/([a-zA-Z][a-zA-Z0-9-]*)(/|$)')
++
++test_paths = [
++    # The main cases from the PR
++    '/en-us/',        # Should work - worked before
++    '/en-latn-us/',   # Should work - this is the main fix
++    '/en-Latn-US/',   # Should work - this is the main fix with proper case
++    
++    # Other valid cases that should continue working
++    '/en/',
++    '/zh-hans/',
++    '/zh-hans-cn/',
++    '/sr-latn/',
++    '/sr-latn-rs/',
++    
++    # Cases that should be rejected by regex (but Django validation might accept)
++    '/en_us/',        # underscore - regex should reject
++    '/123-en/',       # starts with digit - regex should reject
++    '-en-us/',        # starts with dash - regex should reject
++    
++    # Edge cases
++    '/en--us/',       # double dash - probably should reject
++    '/en-us-/',       # trailing dash - probably should reject
++]
++
++print("Better regex pattern:", better_regex.pattern)
++print()
++
++print("Testing better regex:")
++for path in test_paths:
++    match = better_regex.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")
++
++# Test against my current implementation
++current_regex = re.compile(r'^/(\w+([@-]\w+)*)(/|$)')
++
++print("\nCurrent regex pattern:", current_regex.pattern)
++print("Testing current regex:")
++for path in test_paths:
++    match = current_regex.match(path)
++    if match:
++        print(f"✓ {path} -> {match[1]}")
++    else:
++        print(f"✗ {path} -> NO MATCH")

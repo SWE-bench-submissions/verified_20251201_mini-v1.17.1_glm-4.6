@@ -1,0 +1,450 @@
+diff --git a/debug_managers.py b/debug_managers.py
+new file mode 100644
+index 0000000000..6bed400712
+--- /dev/null
++++ b/debug_managers.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define the models as described in the PR
++class ArticleManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        return qs.filter(archived=False)
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    archived = models.BooleanField(default=False)
++    
++    # Don't include archived articles by default
++    objects = ArticleManager()
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Article)
++
++# Create test articles
++active_article = Article.objects.create(title="Active Article", archived=False)
++archived_article = Article.objects.create(title="Archived Article", archived=True)
++
++print("Debugging manager behavior...")
++
++# Check different managers
++print(f"Article.objects (default manager): {list(Article.objects.values('id', 'title', 'archived'))}")
++print(f"Article._base_manager: {list(Article._base_manager.values('id', 'title', 'archived'))}")
++print(f"Article._default_manager: {list(Article._default_manager.values('id', 'title', 'archived'))}")
++
++# Check the types
++print(f"type(Article.objects): {type(Article.objects)}")
++print(f"type(Article._base_manager): {type(Article._base_manager)}")
++print(f"type(Article._default_manager): {type(Article._default_manager)}")
++
++# Test field validation directly
++from django.db.models.fields.related import ForeignKey
++from django.core import exceptions
++
++# Create a ForeignKey field like in FavoriteArticle
++fk_field = ForeignKey(Article, on_delete=models.CASCADE)
++
++# Test validation with archived article using the field's validate method
++print(f"\nTesting ForeignKey.validate() directly:")
++try:
++    fk_field.validate(archived_article.id, None)
++    print("Validation passed for archived article")
++except exceptions.ValidationError as e:
++    print(f"Validation failed: {e}")
++
++# Try with a non-existent ID
++try:
++    fk_field.validate(999, None)
++    print("Validation passed for non-existent ID")
++except exceptions.ValidationError as e:
++    print(f"Validation failed for non-existent ID: {e}")
+diff --git a/django/db/models/fields/related.py b/django/db/models/fields/related.py
+index d517d7269b..0f0a5d982b 100644
+--- a/django/db/models/fields/related.py
++++ b/django/db/models/fields/related.py
+@@ -914,7 +914,7 @@ class ForeignKey(ForeignObject):
+             return
+ 
+         using = router.db_for_read(self.remote_field.model, instance=model_instance)
+-        qs = self.remote_field.model._default_manager.using(using).filter(
++        qs = self.remote_field.model._base_manager.using(using).filter(
+             **{self.remote_field.field_name: value}
+         )
+         qs = qs.complex_filter(self.get_limit_choices_to())
+@@ -984,7 +984,7 @@ class ForeignKey(ForeignObject):
+                              (self.name, self.remote_field.model))
+         return super().formfield(**{
+             'form_class': forms.ModelChoiceField,
+-            'queryset': self.remote_field.model._default_manager.using(using),
++            'queryset': self.remote_field.model._base_manager.using(using),
+             'to_field_name': self.remote_field.field_name,
+             **kwargs,
+             'blank': self.blank,
+@@ -1668,7 +1668,7 @@ class ManyToManyField(RelatedField):
+     def formfield(self, *, using=None, **kwargs):
+         defaults = {
+             'form_class': forms.ModelMultipleChoiceField,
+-            'queryset': self.remote_field.model._default_manager.using(using),
++            'queryset': self.remote_field.model._base_manager.using(using),
+             **kwargs,
+         }
+         # If initial is passed in, it's a list of related objects, but the
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..5b4fca633e
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define the models exactly as in the PR description
++class ArticleManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        return qs.filter(archived=False)
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    archived = models.BooleanField(default=False)
++    
++    # Don't include archived articles by default.
++    objects = ArticleManager()
++    
++    class Meta:
++        app_label = 'test_app'
++
++class FavoriteArticle(models.Model):
++    article = models.ForeignKey(Article, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Define the form exactly as in the PR description  
++class FavoriteArticleForm(forms.ModelForm):
++    class Meta:
++        model = FavoriteArticle
++        fields = '__all__'
++    
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Use the base manager instead of the default manager to allow archived articles.
++        self.fields['article'].queryset = Article._base_manager.all()
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Article)
++    schema_editor.create_model(FavoriteArticle)
++
++print("=== Testing the exact scenario from the PR description ===")
++
++# Create test articles
++archived_article = Article.objects.create(title="Archived Article", archived=True)
++active_article = Article.objects.create(title="Active Article", archived=False)
++
++print(f"Created articles:")
++print(f"  Active: {active_article.id} - {active_article.title}")
++print(f"  Archived: {archived_article.id} - {archived_article.title}")
++
++print(f"\nManager behavior:")
++print(f"  Default manager count: {Article.objects.count()} articles")
++print(f"  Base manager count: {Article._base_manager.count()} articles")
++
++print(f"\nForm queryset:")
++print(f"  Form field queryset count: {FavoriteArticleForm().fields['article'].queryset.count()} articles")
++
++# Test the exact scenario from the PR: form with archived article
++print(f"\n=== Testing form with archived article ===")
++form_data = {'article': archived_article.id}
++form = FavoriteArticleForm(data=form_data)
++
++print(f"Form is valid: {form.is_valid()}")
++if form.is_valid():
++    print("SUCCESS: The fix works! Archived articles are now allowed in forms that use base_manager.")
++    print("This resolves the PR issue where users got confusing error messages.")
++else:
++    print(f"FAILURE: {form.errors}")
++    print("This means the fix didn't work as expected.")
++
++# Also test that non-existent articles still fail validation
++print(f"\n=== Testing form with non-existent article ===")
++form_data = {'article': 999}
++form = FavoriteArticleForm(data=form_data)
++
++print(f"Form is valid: {form.is_valid()}")
++if not form.is_valid():
++    print("CORRECT: Non-existent articles still fail validation as expected.")
++else:
++    print("PROBLEM: Non-existent articles should fail validation!")
++
++print("\n=== Test completed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5877b786bb
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define the models as described in the PR
++class ArticleManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        return qs.filter(archived=False)
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    archived = models.BooleanField(default=False)
++    
++    # Don't include archived articles by default
++    objects = ArticleManager()
++    
++    class Meta:
++        app_label = 'test_app'
++
++class FavoriteArticle(models.Model):
++    article = models.ForeignKey(Article, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class FavoriteArticleForm(forms.ModelForm):
++    class Meta:
++        model = FavoriteArticle
++        fields = '__all__'
++    
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Use the base manager instead of the default manager to allow archived articles
++        self.fields['article'].queryset = Article._base_manager.all()
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Article)
++    schema_editor.create_model(FavoriteArticle)
++
++# Test the issue
++print("Testing ForeignKey validation issue...")
++
++# Create an archived article
++archived_article = Article.objects.create(title="Archived Article", archived=True)
++print(f"Created archived article: {archived_article.id} - {archived_article.title}")
++
++# Try to create a FavoriteArticle with the archived article
++form_data = {'article': archived_article.id}
++form = FavoriteArticleForm(data=form_data)
++
++print(f"Form is valid: {form.is_valid()}")
++if not form.is_valid():
++    print(f"Form errors: {form.errors}")
++    print("This demonstrates the issue - archived articles should be allowed in this form")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..677de8b38b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Define the models as described in the PR
++class ArticleManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        return qs.filter(archived=False)
++
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    archived = models.BooleanField(default=False)
++    
++    # Don't include archived articles by default
++    objects = ArticleManager()
++    
++    class Meta:
++        app_label = 'test_app'
++
++class FavoriteArticle(models.Model):
++    article = models.ForeignKey(Article, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Standard form (uses default manager)
++class StandardFavoriteArticleForm(forms.ModelForm):
++    class Meta:
++        model = FavoriteArticle
++        fields = '__all__'
++
++# Custom form that allows archived articles
++class CustomFavoriteArticleForm(forms.ModelForm):
++    class Meta:
++        model = FavoriteArticle
++        fields = '__all__'
++    
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Use the base manager to allow archived articles
++        self.fields['article'].queryset = Article._base_manager.all()
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Article)
++    schema_editor.create_model(FavoriteArticle)
++
++print("Testing edge cases...")
++
++# Create test articles
++active_article = Article.objects.create(title="Active Article", archived=False)
++archived_article = Article.objects.create(title="Archived Article", archived=True)
++
++print(f"Created articles: active={active_article.id}, archived={archived_article.id}")
++
++# Test 1: Standard form with active article (should work)
++print("\nTest 1: Standard form with active article")
++form_data = {'article': active_article.id}
++form = StandardFavoriteArticleForm(data=form_data)
++print(f"Form is valid: {form.is_valid()}")
++
++# Test 2: Standard form with archived article (should fail)
++print("\nTest 2: Standard form with archived article")
++form_data = {'article': archived_article.id}
++form = StandardFavoriteArticleForm(data=form_data)
++print(f"Form is valid: {form.is_valid()}")
++if not form.is_valid():
++    print(f"Expected failure: {form.errors}")
++
++# Test 3: Custom form with active article (should work)
++print("\nTest 3: Custom form with active article")
++form_data = {'article': active_article.id}
++form = CustomFavoriteArticleForm(data=form_data)
++print(f"Form is valid: {form.is_valid()}")
++
++# Test 4: Custom form with archived article (should now work after fix)
++print("\nTest 4: Custom form with archived article")
++form_data = {'article': archived_article.id}
++form = CustomFavoriteArticleForm(data=form_data)
++print(f"Form is valid: {form.is_valid()}")
++
++# Test 5: Verify the queryset differences
++print(f"\nStandard form queryset count: {StandardFavoriteArticleForm().fields['article'].queryset.count()}")
++print(f"Custom form queryset count: {CustomFavoriteArticleForm().fields['article'].queryset.count()}")
++print(f"Base manager count: {Article._base_manager.count()}")
++print(f"Default manager count: {Article.objects.count()}")
++
++print("\nAll tests completed!")

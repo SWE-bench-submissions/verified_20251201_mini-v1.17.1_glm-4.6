@@ -1,0 +1,511 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 1544beb613..c0a3ba2fab 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -931,11 +931,17 @@ class QuerySet:
+         # Clear limits and ordering so they can be reapplied
+         clone.query.clear_ordering(True)
+         clone.query.clear_limits()
+-        clone.query.combined_queries = (self.query,) + tuple(qs.query for qs in other_qs)
++        # Clear ordering from all combined queries as well
++        combined_queries = []
++        for qs in (self,) + other_qs:
++            qs_query = qs.query.clone()
++            qs_query.clear_ordering(True)
++            qs_query.clear_limits()
++            combined_queries.append(qs_query)
++        clone.query.combined_queries = tuple(combined_queries)
+         clone.query.combinator = combinator
+         clone.query.combinator_all = all
+         return clone
+-
+     def union(self, *other_qs, all=False):
+         # If the query is an EmptyQuerySet, combine all nonempty querysets.
+         if isinstance(self, EmptyQuerySet):
+diff --git a/final_test_pr_scenario.py b/final_test_pr_scenario.py
+new file mode 100644
+index 0000000000..62692a2ab0
+--- /dev/null
++++ b/final_test_pr_scenario.py
+@@ -0,0 +1,102 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q
++
++# Create test models matching the PR scenario
++class Dimension(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++    def __str__(self):
++        return self.name
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Dimension)
++
++# Create test data with IDs matching the PR
++Dimension.objects.create(name='boeksoort', order=1, id=10)
++Dimension.objects.create(name='grootboek', order=2, id=11)
++Dimension.objects.create(name='kenteken', order=3, id=12)
++Dimension.objects.create(name='activa', order=4, id=13)
++Dimension.objects.create(name='item5', order=5, id=14)
++Dimension.objects.create(name='item6', order=6, id=15)
++Dimension.objects.create(name='item7', order=7, id=16)
++Dimension.objects.create(name='item8', order=8, id=17)
++Dimension.objects.create(name='item9', order=9, id=18)
++
++print("=== Reproducing exact PR scenario ===")
++
++# Step 1: Get all dimension IDs (matching PR)
++print("Step 1: Dimension.objects.values_list('id', flat=True)")
++all_ids = Dimension.objects.values_list('id', flat=True)
++print(all_ids)
++
++# Step 2: Create the union queryset with ordering (matching PR)
++print("\nStep 2: Creating union queryset with .order_by('order')")
++qs = (
++    Dimension.objects.filter(pk__in=[10, 11])
++    .union(Dimension.objects.filter(pk__in=[16, 17]).order_by('order'))
++)
++print("qs:", qs)
++
++# Step 3: Apply new ordering and get values (this was causing the break)
++print("\nStep 3: qs.order_by().values_list('pk', flat=True)")
++try:
++    result = qs.order_by().values_list('pk', flat=True)
++    print("Result:", result)
++    print("Result type:", type(result))
++except Exception as e:
++    print("ERROR:", e)
++    import traceback
++    traceback.print_exc()
++
++# Step 4: Try to evaluate qs again (this was breaking in the original issue)
++print("\nStep 4: Evaluating qs again (the breaking point in PR)")
++try:
++    print("qs:", qs)
++    print("SUCCESS: No break occurred!")
++except Exception as e:
++    print("ERROR:", e)
++    import traceback
++    traceback.print_exc()
++
++# Step 5: Test iteration approach mentioned in PR
++print("\nStep 5: Testing [dim.id for dim in qs] approach")
++try:
++    result_list = [dim.id for dim in qs]
++    print("Result:", result_list)
++    print("SUCCESS: Iteration worked!")
++except Exception as e:
++    print("ERROR:", e)
++    import traceback
++    traceback.print_exc()
++
++print("\n=== PR scenario test completed successfully! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c68ee1a518
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,70 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Dimension(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++    def __str__(self):
++        return self.name
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Dimension)
++
++# Create test data
++Dimension.objects.create(name='item1', order=1, id=10)
++Dimension.objects.create(name='item2', order=2, id=11)
++Dimension.objects.create(name='item3', order=3, id=12)
++Dimension.objects.create(name='item4', order=4, id=13)
++Dimension.objects.create(name='item5', order=5, id=14)
++Dimension.objects.create(name='item6', order=6, id=15)
++Dimension.objects.create(name='item7', order=7, id=16)
++Dimension.objects.create(name='item8', order=8, id=17)
++Dimension.objects.create(name='item9', order=9, id=18)
++
++print("All dimensions:")
++print(Dimension.objects.values_list('id', flat=True))
++
++print("\nCreating union queryset...")
++qs = (
++    Dimension.objects.filter(pk__in=[10, 11])
++    .union(Dimension.objects.filter(pk__in=[16, 17]).order_by('order'))
++)
++print("Union queryset:", qs)
++
++print("\nApplying new ordering to union queryset...")
++try:
++    result = qs.order_by().values_list('pk', flat=True)
++    print("Result:", result)
++    print("Trying to evaluate original qs again...")
++    print(qs)
++except Exception as e:
++    print("Error:", e)
++    print("Error type:", type(e))
++
+diff --git a/run_combinator_tests.py b/run_combinator_tests.py
+new file mode 100644
+index 0000000000..3e9d771da0
+--- /dev/null
++++ b/run_combinator_tests.py
+@@ -0,0 +1,104 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Now import and run specific tests
++import unittest
++from django.test import TestCase
++from django.db import models, connection
++from django.db.models import Q
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name='Author 1')
++author2 = Author.objects.create(name='Author 2')
++
++Book.objects.create(title='Book 1', author=author1)
++Book.objects.create(title='Book 2', author=author1)
++Book.objects.create(title='Book 3', author=author2)
++
++print("Running basic combinator tests...")
++
++# Test 1: Basic union
++print("Test 1: Basic union")
++qs1 = Author.objects.filter(pk=author1.pk)
++qs2 = Author.objects.filter(pk=author2.pk)
++union_qs = qs1.union(qs2)
++print("Union result:", list(union_qs))
++
++# Test 2: Union with ordering on subqueries
++print("\nTest 2: Union with ordering on subqueries")
++qs3 = Author.objects.filter(pk=author1.pk).order_by('name')
++qs4 = Author.objects.filter(pk=author2.pk).order_by('name')
++union_qs2 = qs3.union(qs4)
++print("Union with ordered subqueries:", list(union_qs2))
++
++# Test 3: Union with ordering applied after
++print("\nTest 3: Union with ordering applied after")
++union_qs3 = qs1.union(qs2)
++ordered_union = union_qs3.order_by('-name')
++print("Ordered union:", list(ordered_union))
++
++# Test 4: Test re-evaluation (this was the original issue)
++print("\nTest 4: Test re-evaluation scenario")
++union_qs4 = qs1.union(qs2.order_by('name'))
++print("First evaluation:", list(union_qs4))
++reordered = union_qs4.order_by()
++print("Reordered:", list(reordered))
++print("Re-evaluation of original:", list(union_qs4))
++
++# Test 5: Intersection
++print("\nTest 5: Intersection")
++qs5 = Author.objects.all()
++qs6 = Author.objects.filter(pk=author1.pk)
++intersection_qs = qs5.intersection(qs6.order_by('name'))
++print("Intersection result:", list(intersection_qs))
++
++# Test 6: Multiple unions
++print("\nTest 6: Multiple unions")
++multi_union = (
++    Author.objects.filter(pk=author1.pk).order_by('name')
++    .union(Author.objects.filter(pk=author2.pk))
++    .union(Author.objects.none())
++)
++print("Multi-union:", list(multi_union))
++
++print("\n=== All combinator tests passed! ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7ef17a323d
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,96 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Dimension(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++    def __str__(self):
++        return self.name
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Dimension)
++
++# Create test data
++Dimension.objects.create(name='item1', order=1, id=10)
++Dimension.objects.create(name='item2', order=2, id=11)
++Dimension.objects.create(name='item3', order=3, id=12)
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Union with no ordering
++print("Test 1: Union with no ordering")
++qs1 = Dimension.objects.filter(pk__in=[10, 11]).union(Dimension.objects.filter(pk__in=[12]))
++print("Result:", list(qs1))
++
++# Test 2: Union with ordering on all querysets
++print("\nTest 2: Union with ordering on all querysets")
++qs2 = (
++    Dimension.objects.filter(pk__in=[10, 11]).order_by('order')
++    .union(Dimension.objects.filter(pk__in=[12]).order_by('order'))
++)
++print("Result:", list(qs2))
++
++# Test 3: Multiple querysets in union with mixed ordering
++print("\nTest 3: Multiple querysets with mixed ordering")
++qs3 = (
++    Dimension.objects.filter(pk__in=[10]).order_by('order')
++    .union(Dimension.objects.filter(pk__in=[11]))
++    .union(Dimension.objects.filter(pk__in=[12]).order_by('-order'))
++)
++print("Result:", list(qs3))
++
++# Test 4: Chain multiple order_by operations
++print("\nTest 4: Chain multiple order_by operations")
++qs4 = (
++    Dimension.objects.filter(pk__in=[10, 11])
++    .union(Dimension.objects.filter(pk__in=[12]).order_by('order'))
++)
++qs4_ordered = qs4.order_by('name')
++print("First ordering:", list(qs4_ordered))
++qs4_reordered = qs4_ordered.order_by('-name')
++print("Second ordering:", list(qs4_reordered))
++
++# Test 5: Intersection with ordering (should work the same way)
++print("\nTest 5: Intersection with ordering")
++qs5 = (
++    Dimension.objects.filter(pk__in=[10, 11]).order_by('order')
++    .intersection(Dimension.objects.filter(pk__in=[11, 12]).order_by('order'))
++)
++print("Result:", list(qs5))
++
++# Test 6: Difference with ordering
++print("\nTest 6: Difference with ordering")
++qs6 = (
++    Dimension.objects.filter(pk__in=[10, 11, 12]).order_by('order')
++    .difference(Dimension.objects.filter(pk__in=[12]).order_by('order'))
++)
++print("Result:", list(qs6))
++
++print("\n=== All edge case tests passed! ===")
+diff --git a/test_specific_scenario.py b/test_specific_scenario.py
+new file mode 100644
+index 0000000000..433828aefd
+--- /dev/null
++++ b/test_specific_scenario.py
+@@ -0,0 +1,85 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class Dimension(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++    def __str__(self):
++        return self.name
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Dimension)
++
++# Create test data with specific names to match the PR
++Dimension.objects.create(name='boeksoort', order=1, id=10)
++Dimension.objects.create(name='grootboek', order=2, id=11)
++Dimension.objects.create(name='kenteken', order=3, id=12)
++Dimension.objects.create(name='activa', order=4, id=13)
++Dimension.objects.create(name='item5', order=5, id=14)
++Dimension.objects.create(name='item6', order=6, id=15)
++Dimension.objects.create(name='item7', order=7, id=16)
++Dimension.objects.create(name='item8', order=8, id=17)
++Dimension.objects.create(name='item9', order=9, id=18)
++
++print("=== Reproducing the exact scenario from PR ===")
++print("Step 1: Get all dimension IDs")
++print(Dimension.objects.values_list('id', flat=True))
++
++print("\nStep 2: Create union queryset with ordering on second queryset")
++qs = (
++    Dimension.objects.filter(pk__in=[10, 11])
++    .union(Dimension.objects.filter(pk__in=[16, 17]).order_by('order'))
++)
++print("Union queryset created successfully:")
++print(qs)
++
++print("\nStep 3: Apply new ordering to union queryset")
++result = qs.order_by().values_list('pk', flat=True)
++print("Result of new ordering:", result)
++
++print("\nStep 4: Try to evaluate original qs again (this was breaking before)")
++print("Original qs after re-evaluation:")
++print(qs)
++
++print("\nStep 5: Check that evaluating qs by iteration works too")
++print("List comprehension:")
++print([dim.id for dim in qs])
++
++print("\n=== Test with different orderings ===")
++print("Testing union with reverse ordering:")
++qs2 = (
++    Dimension.objects.filter(pk__in=[10, 11]).order_by('-order')
++    .union(Dimension.objects.filter(pk__in=[16, 17]).order_by('order'))
++)
++print("qs2:", qs2)
++print("qs2 after clear_order_by():", qs2.order_by().values_list('pk', flat=True))
++print("qs2 original still works:", qs2)
++
++print("\n=== Success! All tests passed ===")

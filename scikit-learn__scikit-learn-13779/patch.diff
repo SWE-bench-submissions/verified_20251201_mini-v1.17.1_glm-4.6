@@ -1,0 +1,158 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..96d690f3b
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,57 @@
++import numpy as np
++from sklearn.datasets import load_iris, make_regression
++from sklearn.linear_model import LogisticRegression, LinearRegression
++from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, VotingClassifier, VotingRegressor
++
++print("Testing VotingClassifier with None estimator and sample_weight...")
++
++# Test 1: Basic case from the PR description
++X, y = load_iris(return_X_y=True)
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++voter.set_params(lr=None)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++print("PASS: VotingClassifier with one None estimator works")
++
++# Test 2: Multiple None estimators
++voter2 = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier()),
++                ('svc', None)]
++)
++voter2.fit(X, y, sample_weight=np.ones(y.shape))
++voter2.set_params(lr=None, rf=None)
++try:
++    voter2.fit(X, y, sample_weight=np.ones(y.shape))
++    print("FAIL: Should have failed with all None estimators")
++except ValueError as e:
++    if "All estimators are None" in str(e):
++        print("PASS: Correctly rejects all None estimators")
++    else:
++        print(f"FAIL: Wrong error: {e}")
++
++# Test 3: VotingRegressor with None estimator
++print("\nTesting VotingRegressor with None estimator and sample_weight...")
++X_reg, y_reg = make_regression(n_samples=100, n_features=5, noise=0.1, random_state=42)
++regressor = VotingRegressor(
++    estimators=[('lr', LinearRegression()),
++                ('rf', RandomForestRegressor())]
++)
++regressor.fit(X_reg, y_reg, sample_weight=np.ones(y_reg.shape))
++regressor.set_params(lr=None)
++regressor.fit(X_reg, y_reg, sample_weight=np.ones(y_reg.shape))
++print("PASS: VotingRegressor with one None estimator works")
++
++# Test 4: Mixed case with sample_weight
++voter3 = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier()),
++                ('svc', None)]
++)
++voter3.fit(X, y, sample_weight=np.ones(y.shape))
++print("PASS: Mixed case with some None estimators works")
++
++print("\nAll tests passed!")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..2b775f890
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,18 @@
++import numpy as np
++from sklearn.datasets import load_iris
++from sklearn.linear_model import LogisticRegression
++from sklearn.ensemble import RandomForestClassifier, VotingClassifier
++
++print("Running the exact example from the PR description...")
++
++X, y = load_iris(return_X_y=True)
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++voter.set_params(lr=None)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++
++print("SUCCESS: No AttributeError occurred!")
++print("The issue has been fixed.")
+diff --git a/fix_voting.py b/fix_voting.py
+new file mode 100644
+index 000000000..aa04661a7
+--- /dev/null
++++ b/fix_voting.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('./sklearn/ensemble/voting.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++pattern = r'(\s+if sample_weight is not None:\n\s+for name, step in self\.estimators:\n)(\s+if not has_fit_parameter\(step, .sample_weight.\):)'
++replacement = r'\1                # Skip None estimators when checking sample_weight support\n                if step is None:\n                    continue\n\2'
++
++new_content = re.sub(pattern, replacement, content)
++
++# Write the file back
++with open('./sklearn/ensemble/voting.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..7b28c347a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,14 @@
++import numpy as np
++from sklearn.datasets import load_iris
++from sklearn.linear_model import LogisticRegression
++from sklearn.ensemble import RandomForestClassifier, VotingClassifier
++
++# Reproduce the issue
++X, y = load_iris(return_X_y=True)
++voter = VotingClassifier(
++    estimators=[('lr', LogisticRegression()),
++                ('rf', RandomForestClassifier())]
++)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
++voter.set_params(lr=None)
++voter.fit(X, y, sample_weight=np.ones(y.shape))
+diff --git a/sklearn/ensemble/voting.py b/sklearn/ensemble/voting.py
+index 7afa7180c..156ad464f 100644
+--- a/sklearn/ensemble/voting.py
++++ b/sklearn/ensemble/voting.py
+@@ -78,6 +78,9 @@ class _BaseVoting(_BaseComposition, TransformerMixin):
+ 
+         if sample_weight is not None:
+             for name, step in self.estimators:
++                # Skip None estimators when checking sample_weight support
++                if step is None:
++                    continue
+                 if not has_fit_parameter(step, 'sample_weight'):
+                     raise ValueError('Underlying estimator \'%s\' does not'
+                                      ' support sample weights.' % name)
+diff --git a/temp_fix.txt b/temp_fix.txt
+new file mode 100644
+index 000000000..71affafc4
+--- /dev/null
++++ b/temp_fix.txt
+@@ -0,0 +1,8 @@
++        if sample_weight is not None:
++            for name, step in self.estimators:
++                # Skip None estimators when checking sample_weight support
++                if step is None:
++                    continue
++                if not has_fit_parameter(step, 'sample_weight'):
++                    raise ValueError('Underlying estimator %s does not'
++                                     ' support sample weights.' % name)

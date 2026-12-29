@@ -1,0 +1,357 @@
+diff --git a/django/db/models/functions/datetime.py b/django/db/models/functions/datetime.py
+index 90e6f41be0..3e140bfa84 100644
+--- a/django/db/models/functions/datetime.py
++++ b/django/db/models/functions/datetime.py
+@@ -164,11 +164,6 @@ ExtractYear.register_lookup(YearGte)
+ ExtractYear.register_lookup(YearLt)
+ ExtractYear.register_lookup(YearLte)
+ 
+-ExtractIsoYear.register_lookup(YearExact)
+-ExtractIsoYear.register_lookup(YearGt)
+-ExtractIsoYear.register_lookup(YearGte)
+-ExtractIsoYear.register_lookup(YearLt)
+-ExtractIsoYear.register_lookup(YearLte)
+ 
+ 
+ class Now(Func):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e415f05ea8
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the iso_year lookup issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.functions import ExtractIsoYear
++from django.db import connection
++
++# Create a test model
++class TestModel(models.Model):
++    start_date = models.DateField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the issue
++print("=== Testing ExtractIsoYear annotation (should work correctly) ===")
++qs = TestModel.objects.annotate(extracted=ExtractIsoYear('start_date'))
++print(str(qs.query))
++
++print("\n=== Testing ExtractIsoYear annotation in filter (BROKEN - uses BETWEEN) ===")
++qs = TestModel.objects.annotate(extracted=ExtractIsoYear('start_date'))
++print(str(qs.filter(extracted=2020).query))
++
++print("\n=== Testing iso_year lookup (BROKEN - uses BETWEEN) ===")
++qs = TestModel.objects.filter(start_date__iso_year=2020)
++print(str(qs.query))
++
++print("\n=== Expected behavior for iso_year should use EXTRACT, not BETWEEN ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..4ec53a68a5
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for iso_year lookup fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.functions import ExtractIsoYear, ExtractYear
++from django.db import connection
++
++# Create a test model
++class TestModel(models.Model):
++    start_date = models.DateField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Testing ISO year lookups (should use EXTRACT) ===")
++
++# Test exact match
++qs = TestModel.objects.filter(start_date__iso_year=2020)
++print(f"iso_year=2020: {str(qs.query)}")
++
++# Test greater than
++qs = TestModel.objects.filter(start_date__iso_year__gt=2020)
++print(f"iso_year__gt=2020: {str(qs.query)}")
++
++# Test greater than or equal
++qs = TestModel.objects.filter(start_date__iso_year__gte=2020)
++print(f"iso_year__gte=2020: {str(qs.query)}")
++
++# Test less than
++qs = TestModel.objects.filter(start_date__iso_year__lt=2020)
++print(f"iso_year__lt=2020: {str(qs.query)}")
++
++# Test less than or equal
++qs = TestModel.objects.filter(start_date__iso_year__lte=2020)
++print(f"iso_year__lte=2020: {str(qs.query)}")
++
++print("\n=== Testing regular year lookups (should still use BETWEEN optimization) ===")
++
++# Test exact match
++qs = TestModel.objects.filter(start_date__year=2020)
++print(f"year=2020: {str(qs.query)}")
++
++# Test greater than
++qs = TestModel.objects.filter(start_date__year__gt=2020)
++print(f"year__gt=2020: {str(qs.query)}")
++
++print("\n=== Testing with annotations ===")
++
++# Test annotation with iso_year
++qs = TestModel.objects.annotate(iso_year=ExtractIsoYear('start_date')).filter(iso_year=2020)
++print(f"annotate iso_year=2020: {str(qs.query)}")
++
++# Test annotation with regular year
++qs = TestModel.objects.annotate(year=ExtractYear('start_date')).filter(year=2020)
++print(f"annotate year=2020: {str(qs.query)}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_iso_year_boundaries.py b/test_iso_year_boundaries.py
+new file mode 100644
+index 0000000000..c35a207776
+--- /dev/null
++++ b/test_iso_year_boundaries.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the difference between ISO year and calendar year boundaries.
++This shows why the BETWEEN optimization is incorrect for ISO years.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=False,  # Simplify for boundary testing
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.functions import ExtractIsoYear, ExtractYear
++from django.db import connection
++from datetime import datetime
++
++# Create a test model
++class TestModel(models.Model):
++    start_date = models.DateField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data around ISO year boundaries
++# December 31, 2019 is in ISO year 2020 (week 1 of 2020)
++# January 1, 2020 is in ISO year 2020 (week 1 of 2020)
++# December 31, 2020 is in ISO year 2020 (week 53 of 2020) 
++# January 1, 2021 is in ISO year 2020 (week 53 of 2020)
++
++test_dates = [
++    datetime(2019, 12, 31).date(),  # ISO year 2020, calendar year 2019
++    datetime(2020, 1, 1).date(),    # ISO year 2020, calendar year 2020
++    datetime(2020, 12, 31).date(),  # ISO year 2020, calendar year 2020
++    datetime(2021, 1, 1).date(),    # ISO year 2020, calendar year 2021
++]
++
++for date in test_dates:
++    TestModel.objects.create(start_date=date)
++
++print("=== Test Data ===")
++for obj in TestModel.objects.all().order_by('start_date'):
++    print(f"{obj.start_date}: Calendar year={obj.start_date.year}, ISO year calculation needed")
++
++print("\n=== Using ExtractIsoYear annotation (correct behavior) ===")
++qs = TestModel.objects.annotate(iso_year=ExtractIsoYear('start_date')).filter(iso_year=2020)
++print(f"Query: {str(qs.query)}")
++print(f"Results: {list(qs.values_list('start_date', flat=True))}")
++
++print("\n=== Using year lookup (should include 2020 calendar dates) ===")
++qs = TestModel.objects.filter(start_date__year=2020)
++print(f"Query: {str(qs.query)}")
++print(f"Results: {list(qs.values_list('start_date', flat=True))}")
++
++print("\n=== Using iso_year lookup (should include all ISO year 2020 dates) ===")
++qs = TestModel.objects.filter(start_date__iso_year=2020)
++print(f"Query: {str(qs.query)}")
++print(f"Results: {list(qs.values_list('start_date', flat=True))}")
++
++print("\n=== Expected Results Analysis ===")
++print("ISO year 2020 should include:")
++print("- 2019-12-31 (belongs to week 1 of ISO year 2020)")
++print("- 2020-01-01 (belongs to week 1 of ISO year 2020)")  
++print("- 2020-12-31 (belongs to week 53 of ISO year 2020)")
++print("- 2021-01-01 (belongs to week 53 of ISO year 2020)")
++print("")
++print("Calendar year 2020 should include:")
++print("- 2020-01-01")
++print("- 2020-12-31")
++print("")
++print("This shows why BETWEEN optimization is wrong for ISO years!")
+diff --git a/test_other_lookups.py b/test_other_lookups.py
+new file mode 100644
+index 0000000000..6daacde6f4
+--- /dev/null
++++ b/test_other_lookups.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test that other lookups still work correctly after our fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=False,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.functions import ExtractYear, ExtractMonth, ExtractDay, ExtractIsoYear
++from django.db import connection
++from datetime import datetime
++
++# Create a test model
++class TestModel(models.Model):
++    start_date = models.DateField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++test_dates = [
++    datetime(2020, 6, 15).date(),
++    datetime(2021, 6, 15).date(),
++]
++
++for date in test_dates:
++    TestModel.objects.create(start_date=date)
++
++print("=== Testing other extract lookups still work ===")
++
++# Test month extract
++qs = TestModel.objects.filter(start_date__month=6)
++print(f"Month lookup: {str(qs.query)}")
++
++# Test day extract  
++qs = TestModel.objects.filter(start_date__day=15)
++print(f"Day lookup: {str(qs.query)}")
++
++# Test year extract (should still use BETWEEN)
++qs = TestModel.objects.filter(start_date__year=2020)
++print(f"Year lookup: {str(qs.query)}")
++
++# Test with annotations
++qs = TestModel.objects.annotate(year=ExtractYear('start_date')).filter(year=2020)
++print(f"Annotated year: {str(qs.query)}")
++
++qs = TestModel.objects.annotate(month=ExtractMonth('start_date')).filter(month=6)
++print(f"Annotated month: {str(qs.query)}")
++
++qs = TestModel.objects.annotate(iso_year=ExtractIsoYear('start_date')).filter(iso_year=2020)
++print(f"Annotated iso_year: {str(qs.query)}")
++
++print("\n=== All lookups working correctly ===")

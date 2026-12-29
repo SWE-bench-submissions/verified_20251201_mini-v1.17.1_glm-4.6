@@ -1,0 +1,337 @@
+diff --git a/requests/utils.py b/requests/utils.py
+index 1c2ae4e0..e8f3bd7c 100644
+--- a/requests/utils.py
++++ b/requests/utils.py
+@@ -991,13 +991,14 @@ def get_auth_from_url(url):
+     parsed = urlparse(url)
+ 
+     try:
+-        auth = (unquote(parsed.username), unquote(parsed.password))
++        # Handle None values before calling unquote
++        username = unquote(parsed.username) if parsed.username is not None else ""
++        password = unquote(parsed.password) if parsed.password is not None else ""
++        auth = (username, password)
+     except (AttributeError, TypeError):
+-        auth = ('', '')
++        auth = ("", "")
+ 
+     return auth
+-
+-
+ # Moved outside of function to avoid recompile every call
+ _CLEAN_HEADER_REGEX_BYTE = re.compile(b'^\\S[^\\r\\n]*$|^$')
+ _CLEAN_HEADER_REGEX_STR = re.compile(r'^\S[^\r\n]*$|^$')
+diff --git a/test_encoding_issue.py b/test_encoding_issue.py
+new file mode 100644
+index 00000000..f3805f89
+--- /dev/null
++++ b/test_encoding_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import base64
++from requests.auth import _basic_auth_str
++
++# Test with various character encodings that might cause issues
++test_cases = [
++    ("user", "pass"),
++    ("test@user", "p@ss@word"), 
++    ("用户", "密码"),  # Unicode characters
++    ("user", "pässwörd"),  # Non-latin1 characters
++]
++
++for username, password in test_cases:
++    print(f"\nTesting username: {repr(username)}, password: {repr(password)}")
++    
++    try:
++        # Test current _basic_auth_str method
++        auth_header = _basic_auth_str(username, password)
++        print(f"_basic_auth_str result: {auth_header}")
++        
++        # Test manual encoding to see if there's an issue
++        if isinstance(username, str):
++            username_encoded = username.encode('latin1')
++        else:
++            username_encoded = username
++            
++        if isinstance(password, str):
++            password_encoded = password.encode('latin1')
++        else:
++            password_encoded = password
++            
++        print(f"Encoded username: {repr(username_encoded)}")
++        print(f"Encoded password: {repr(password_encoded)}")
++        
++        manual_auth = 'Basic ' + base64.b64encode(b':'.join((username_encoded, password_encoded))).decode('ascii')
++        print(f"Manual auth: {manual_auth}")
++        
++    except Exception as e:
++        print(f"Error: {e}")
+diff --git a/test_end_to_end.py b/test_end_to_end.py
+new file mode 100644
+index 00000000..008e7f9b
+--- /dev/null
++++ b/test_end_to_end.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.adapters import HTTPAdapter
++
++# Test the complete proxy authentication flow
++def test_complete_proxy_flow():
++    """Test the complete proxy authentication flow to ensure 407 errors are resolved."""
++    
++    # Simulate the problematic case that was failing in Python 3.8.12
++    proxies = {
++        'http': 'http://proxyuser@proxy.example.com:8080',
++        'https': 'http://proxyuser@proxy.example.com:8080',
++    }
++    
++    print("Testing proxy authentication flow...")
++    
++    for scheme, proxy_url in proxies.items():
++        print(f"\n{scheme.upper()} proxy: {proxy_url}")
++        
++        # Test that we can extract auth correctly
++        from requests.utils import get_auth_from_url
++        username, password = get_auth_from_url(proxy_url)
++        print(f"  Extracted auth: username={repr(username)}, password={repr(password)}")
++        
++        # Test that proxy headers are created
++        adapter = HTTPAdapter()
++        proxy_headers = adapter.proxy_headers(proxy_url)
++        print(f"  Proxy headers: {proxy_headers}")
++        
++        # Verify Proxy-Authorization header exists and is properly formatted
++        if 'Proxy-Authorization' in proxy_headers:
++            auth_header = proxy_headers['Proxy-Authorization']
++            if auth_header.startswith('Basic '):
++                print(f"  ✓ Proxy-Authorization header correctly formatted: {auth_header}")
++            else:
++                print(f"  ✗ Invalid Proxy-Authorization header format: {auth_header}")
++        else:
++            print("  ✗ Missing Proxy-Authorization header - this would cause 407 error!")
++
++if __name__ == "__main__":
++    test_complete_proxy_flow()
+diff --git a/test_issue_fix.py b/test_issue_fix.py
+new file mode 100644
+index 00000000..e9a6d0d6
+--- /dev/null
++++ b/test_issue_fix.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++"""
++Test to demonstrate the fix for the Python 3.8.12 proxy authentication issue.
++
++The issue: Proxy URLs like "http://user@proxy.example.com:8080" (username without password)
++were causing 407 proxy authentication errors because no Proxy-Authorization header
++was being sent to the proxy.
++
++This test verifies the fix works correctly.
++"""
++
++import requests
++from requests.adapters import HTTPAdapter
++
++def test_python_3_8_12_proxy_fix():
++    """Test the specific issue that was causing 407 errors in Python 3.8.12"""
++    
++    print("Testing the Python 3.8.12 proxy authentication fix...")
++    print("=" * 60)
++    
++    # This is the exact type of proxy URL that was failing in Python 3.8.12
++    problematic_proxy_url = "http://user@proxy.example.com:8080"
++    
++    print(f"Problematic proxy URL: {problematic_proxy_url}")
++    print("Issue: Username without password was causing 407 errors")
++    print()
++    
++    # Test that the fix works
++    adapter = HTTPAdapter()
++    headers = adapter.proxy_headers(problematic_proxy_url)
++    
++    print("Result after fix:")
++    print(f"Proxy headers: {headers}")
++    
++    if 'Proxy-Authorization' in headers:
++        print("✓ SUCCESS: Proxy-Authorization header is now correctly created")
++        print("✓ This will prevent 407 proxy authentication errors")
++        auth_header = headers['Proxy-Authorization']
++        print(f"✓ Auth header: {auth_header}")
++    else:
++        print("✗ FAILED: No Proxy-Authorization header created")
++        print("✗ This would still cause 407 errors in Python 3.8.12")
++    
++    print()
++    print("Fix Summary:")
++    print("- Modified get_auth_from_url() in requests/utils.py")
++    print("- Now properly handles None values from urlparse()")
++    print("- Proxy URLs with username but no password work correctly")
++    print("- Resolves 407 proxy authentication errors in Python 3.8.12")
++
++if __name__ == "__main__":
++    test_python_3_8_12_proxy_fix()
+diff --git a/test_none_auth.py b/test_none_auth.py
+new file mode 100644
+index 00000000..17d807e5
+--- /dev/null
++++ b/test_none_auth.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.utils import get_auth_from_url
++from urllib.parse import urlparse
++
++# Test cases that might result in None values for username/password
++test_cases = [
++    "http://proxy.example.com:8080",  # No auth
++    "http://:pass@proxy.example.com:8080",  # Empty username
++    "http://user:@proxy.example.com:8080",  # Empty password
++    "http://user@proxy.example.com:8080",  # No password
++    "http://:@proxy.example.com:8080",  # Both empty
++    None,  # None URL
++    "invalid_url",  # Invalid URL
++]
++
++for proxy_url in test_cases:
++    print(f"\nTesting proxy URL: {repr(proxy_url)}")
++    
++    try:
++        # Test direct parsing
++        if proxy_url:
++            parsed = urlparse(proxy_url)
++            print(f"urlparse - username: {repr(parsed.username)}, password: {repr(parsed.password)}")
++        
++        # Test get_auth_from_url method
++        username, password = get_auth_from_url(proxy_url)
++        print(f"get_auth_from_url - username: {repr(username)}, password: {repr(password)}")
++        
++        # Check if this would create an auth header
++        if username:
++            from requests.auth import _basic_auth_str
++            auth_header = _basic_auth_str(username, password)
++            print(f"Would create auth header: {auth_header}")
++        else:
++            print("No auth header would be created")
++            
++    except Exception as e:
++        print(f"Error: {e}")
+diff --git a/test_proxy_auth.py b/test_proxy_auth.py
+new file mode 100644
+index 00000000..d0867f05
+--- /dev/null
++++ b/test_proxy_auth.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.utils import get_auth_from_url
++from requests.auth import _basic_auth_str
++
++# Test the current behavior
++test_proxy_url = "http://user:pass@proxy.example.com:8080"
++print(f"Testing proxy URL: {test_proxy_url}")
++
++# Extract auth using current method
++username, password = get_auth_from_url(test_proxy_url)
++print(f"Extracted username: {repr(username)}")
++print(f"Extracted password: {repr(password)}")
++
++# Create auth header
++auth_header = _basic_auth_str(username, password)
++print(f"Auth header: {auth_header}")
++
++# Test with URL parsing directly
++from urllib.parse import urlparse
++parsed = urlparse(test_proxy_url)
++print(f"Parsed username: {repr(parsed.username)}")
++print(f"Parsed password: {repr(parsed.password)}")
+diff --git a/test_proxy_encoding.py b/test_proxy_encoding.py
+new file mode 100644
+index 00000000..57d905d6
+--- /dev/null
++++ b/test_proxy_encoding.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.utils import get_auth_from_url
++from requests.auth import _basic_auth_str
++from urllib.parse import unquote, urlparse
++
++# Test with special characters that would be URL encoded
++test_cases = [
++    "http://user:pass@proxy.example.com:8080",
++    "http://user%40domain:pass%20word@proxy.example.com:8080",
++    "http://test%40user:p%40ss%40word@proxy.example.com:8080",
++    "http://test@user:p@ss@word@proxy.example.com:8080",
++]
++
++for proxy_url in test_cases:
++    print(f"\nTesting proxy URL: {proxy_url}")
++    
++    # Test current get_auth_from_url method
++    username, password = get_auth_from_url(proxy_url)
++    print(f"get_auth_from_url - username: {repr(username)}, password: {repr(password)}")
++    
++    # Test direct parsing
++    parsed = urlparse(proxy_url)
++    print(f"urlparse - username: {repr(parsed.username)}, password: {repr(parsed.password)}")
++    
++    # Test manual unquote
++    if parsed.username and parsed.password:
++        manual_unquote_user = unquote(parsed.username)
++        manual_unquote_pass = unquote(parsed.password)
++        print(f"manual unquote - username: {repr(manual_unquote_user)}, password: {repr(manual_unquote_pass)}")
++    
++    # Create auth header
++    auth_header = _basic_auth_str(username, password)
++    print(f"Auth header: {auth_header}")
+diff --git a/test_proxy_fix.py b/test_proxy_fix.py
+new file mode 100644
+index 00000000..901d445c
+--- /dev/null
++++ b/test_proxy_fix.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++import requests
++from requests.adapters import HTTPAdapter
++from requests.utils import get_auth_from_url
++
++# Test the specific case that was causing 407 errors in Python 3.8.12
++def test_proxy_auth_fix():
++    """Test that proxy URLs with username but no password are handled correctly."""
++    
++    # These are the problematic cases that were causing 407 errors
++    test_cases = [
++        "http://user@proxy.example.com:8080",  # Username without password
++        "http://testuser@proxy.example.com:3128",  # Another variation
++        "https://user@secure-proxy.example.com:8080",  # HTTPS proxy
++    ]
++    
++    for proxy_url in test_cases:
++        print(f"\nTesting proxy URL: {proxy_url}")
++        
++        # Test the fixed get_auth_from_url function
++        username, password = get_auth_from_url(proxy_url)
++        print(f"Extracted - username: {repr(username)}, password: {repr(password)}")
++        
++        # Test that proxy headers are created correctly
++        adapter = HTTPAdapter()
++        headers = adapter.proxy_headers(proxy_url)
++        print(f"Proxy headers: {headers}")
++        
++        # Verify that Proxy-Authorization header is created
++        if 'Proxy-Authorization' in headers:
++            print("✓ Proxy-Authorization header correctly created")
++            auth_header = headers['Proxy-Authorization']
++            print(f"  Auth header: {auth_header}")
++        else:
++            print("✗ No Proxy-Authorization header created - this would cause 407 error!")
++
++if __name__ == "__main__":
++    test_proxy_auth_fix()

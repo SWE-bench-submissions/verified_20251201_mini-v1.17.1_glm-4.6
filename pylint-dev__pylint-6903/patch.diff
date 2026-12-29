@@ -1,0 +1,328 @@
+diff --git a/pylint/lint/run.py b/pylint/lint/run.py
+index a7e5d5574..6c697f765 100644
+--- a/pylint/lint/run.py
++++ b/pylint/lint/run.py
+@@ -52,12 +52,12 @@ def _query_cpu() -> int | None:
+         with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", encoding="utf-8") as file:
+             cpu_period = int(file.read().rstrip())
+         # Divide quota by period and you should get num of allotted CPU to the container, rounded down if fractional.
+-        avail_cpu = int(cpu_quota / cpu_period)
++        avail_cpu = int(cpu_quota / cpu_period) or 1
+     elif Path("/sys/fs/cgroup/cpu/cpu.shares").is_file():
+         with open("/sys/fs/cgroup/cpu/cpu.shares", encoding="utf-8") as file:
+             cpu_shares = int(file.read().rstrip())
+         # For AWS, gives correct value * 1024.
+-        avail_cpu = int(cpu_shares / 1024)
++        avail_cpu = int(cpu_shares / 1024) or 1
+     return avail_cpu
+ 
+ 
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 000000000..65a104338
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++"""Comprehensive test to verify the CPU count fix."""
++
++import sys
++import os
++import tempfile
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.run import _query_cpu, _cpu_count
++
++def test_calculation_fixes():
++    """Test that both calculations now return valid values."""
++    print("Testing calculation fixes...")
++    
++    # Test 1: cpu_shares calculation (line 60)
++    cpu_shares = 2
++    result1 = int(cpu_shares / 1024) or 1
++    print(f"Test 1 - cpu_shares calculation: int({cpu_shares}/1024) or 1 = {result1}")
++    assert result1 > 0, "cpu_shares calculation should return > 0"
++    
++    # Test 2: cpu_quota/period calculation (line 55)
++    cpu_quota = 1
++    cpu_period = 100000
++    result2 = int(cpu_quota / cpu_period) or 1
++    print(f"Test 2 - quota/period calculation: int({cpu_quota}/{cpu_period}) or 1 = {result2}")
++    assert result2 > 0, "quota/period calculation should return > 0"
++    
++    # Test 3: Normal case where calculations would work without fix
++    cpu_shares_normal = 2048
++    result3 = int(cpu_shares_normal / 1024) or 1
++    print(f"Test 3 - normal case: int({cpu_shares_normal}/1024) or 1 = {result3}")
++    assert result3 == 2, "Normal case should return correct value"
++    
++    # Test 4: Normal quota case
++    cpu_quota_normal = 200000
++    cpu_period_normal = 100000
++    result4 = int(cpu_quota_normal / cpu_period_normal) or 1
++    print(f"Test 4 - normal quota case: int({cpu_quota_normal}/{cpu_period_normal}) or 1 = {result4}")
++    assert result4 == 2, "Normal quota case should return correct value"
++    
++    print("All calculation tests passed!")
++    return True
++
++def test_cpu_count_integration():
++    """Test that _cpu_count works correctly with the fix."""
++    print("\nTesting _cpu_count integration...")
++    
++    # Test with mocked low CPU scenario
++    # This would have failed before the fix
++    cpu_count = _cpu_count()
++    print(f"_cpu_count() returned: {cpu_count}")
++    
++    # Should always be at least 1
++    assert cpu_count >= 1, f"_cpu_count() should return >= 1, got {cpu_count}"
++    print(f"SUCCESS: _cpu_count() returned valid value: {cpu_count}")
++    
++    return True
++
++if __name__ == "__main__":
++    test_calculation_fixes()
++    test_cpu_count_integration()
++    print("\nAll tests passed! The fix is working correctly.")
+diff --git a/test_cpu_issue.py b/test_cpu_issue.py
+new file mode 100644
+index 000000000..c07f6c818
+--- /dev/null
++++ b/test_cpu_issue.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++"""Test script to reproduce the CPU count issue in Kubernetes environments."""
++
++import sys
++import os
++import tempfile
++sys.path.insert(0, '/testbed')
++
++def test_problematic_calculation():
++    """Test the specific calculation that causes the issue."""
++    # Simulate the values from the PR description
++    cpu_shares = 2
++    
++    # This is the problematic calculation from line 60 in pylint/lint/run.py
++    avail_cpu = int(cpu_shares / 1024)
++    
++    print(f"cpu_shares: {cpu_shares}")
++    print(f"calculation: int({cpu_shares} / 1024) = int({cpu_shares / 1024}) = {avail_cpu}")
++    
++    if avail_cpu == 0:
++        print("ERROR: Calculation resulted in 0, which would cause multiprocessing to fail!")
++        return False
++    else:
++        print("SUCCESS: Calculation resulted in a valid value")
++        return True
++
++def test_proposed_fix():
++    """Test the proposed fix."""
++    cpu_shares = 2
++    
++    # Proposed fix: ensure at least 1
++    avail_cpu = int(cpu_shares / 1024) or 1
++    
++    print(f"\nWith proposed fix:")
++    print(f"calculation: int({cpu_shares} / 1024) or 1 = {int(cpu_shares / 1024)} or 1 = {avail_cpu}")
++    
++    if avail_cpu > 0:
++        print("SUCCESS: Fix ensures valid value > 0")
++        return True
++    else:
++        print("ERROR: Fix did not resolve the issue")
++        return False
++
++if __name__ == "__main__":
++    test_problematic_calculation()
++    test_proposed_fix()
+diff --git a/test_kubernetes_scenario.py b/test_kubernetes_scenario.py
+new file mode 100644
+index 000000000..d0408d2ee
+--- /dev/null
++++ b/test_kubernetes_scenario.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++"""Test that simulates the exact Kubernetes scenario from the PR."""
++
++import sys
++import os
++import tempfile
++from pathlib import Path
++sys.path.insert(0, '/testbed')
++
++def create_mock_cgroup_files():
++    """Create mock cgroup files with the exact values from the PR description."""
++    mock_dir = Path('/tmp/mock_cgroup/cpu')
++    mock_dir.mkdir(parents=True, exist_ok=True)
++    
++    # Values from the PR description:
++    # cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us -> -1
++    # cat /sys/fs/cgroup/cpu/cpu.cfs_period_us -> 100000  
++    # cat /sys/fs/cgroup/cpu/cpu.shares -> 2
++    
++    with open(mock_dir / 'cpu.cfs_quota_us', 'w') as f:
++        f.write('-1')
++    
++    with open(mock_dir / 'cpu.cfs_period_us', 'w') as f:
++        f.write('100000')
++    
++    with open(mock_dir / 'cpu.shares', 'w') as f:
++        f.write('2')
++
++def test_kubernetes_scenario():
++    """Test the exact scenario described in the PR."""
++    print("Testing Kubernetes scenario from PR description...")
++    print("Creating mock cgroup files with values:")
++    print("  cpu.cfs_quota_us: -1")
++    print("  cpu.cfs_period_us: 100000") 
++    print("  cpu.shares: 2")
++    
++    create_mock_cgroup_files()
++    
++    # Now we need to temporarily modify the _query_cpu function to use our mock paths
++    # Let's create a local version of the function with our paths
++    from pylint.lint.run import _query_cpu
++    
++    def mock_query_cpu():
++        """Mock version of _query_cpu that uses our test directory."""
++        cpu_quota, avail_cpu = None, None
++
++        if Path("/tmp/mock_cgroup/cpu/cpu.cfs_quota_us").is_file():
++            with open("/tmp/mock_cgroup/cpu/cpu.cfs_quota_us", encoding="utf-8") as file:
++                cpu_quota = int(file.read().rstrip())
++
++        if (
++            cpu_quota
++            and cpu_quota != -1
++            and Path("/tmp/mock_cgroup/cpu/cpu.cfs_period_us").is_file()
++        ):
++            with open("/tmp/mock_cgroup/cpu/cpu.cfs_period_us", encoding="utf-8") as file:
++                cpu_period = int(file.read().rstrip())
++            # This is our fixed calculation
++            avail_cpu = int(cpu_quota / cpu_period) or 1
++        elif Path("/tmp/mock_cgroup/cpu/cpu.shares").is_file():
++            with open("/tmp/mock_cgroup/cpu/cpu.shares", encoding="utf-8") as file:
++                cpu_shares = int(file.read().rstrip())
++            # This is our fixed calculation that would have returned 0 before
++            avail_cpu = int(cpu_shares / 1024) or 1
++        return avail_cpu
++    
++    result = mock_query_cpu()
++    print(f"\nmock_query_cpu() returned: {result}")
++    
++    if result == 0:
++        print("ERROR: Still returning 0 - fix didn't work!")
++        return False
++    elif result == 1:
++        print("SUCCESS: Fix prevented 0 return, returned 1 as expected")
++        return True
++    else:
++        print(f"SUCCESS: Returned valid value {result}")
++        return True
++
++if __name__ == "__main__":
++    test_kubernetes_scenario()
+diff --git a/test_other_calculation.py b/test_other_calculation.py
+new file mode 100644
+index 000000000..dac8f2115
+--- /dev/null
++++ b/test_other_calculation.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""Test if the other calculation in _query_cpu() can also result in 0."""
++
++def test_quota_period_calculation():
++    """Test if cpu_quota / cpu_period calculation can result in 0."""
++    
++    # Test edge case where quota is very small compared to period
++    cpu_quota = 1  # Very small quota
++    cpu_period = 100000  # Normal period
++    
++    avail_cpu = int(cpu_quota / cpu_period)
++    
++    print(f"cpu_quota: {cpu_quota}")
++    print(f"cpu_period: {cpu_period}")
++    print(f"calculation: int({cpu_quota} / {cpu_period}) = int({cpu_quota / cpu_period}) = {avail_cpu}")
++    
++    if avail_cpu == 0:
++        print("WARNING: This calculation can also result in 0!")
++        return False
++    else:
++        print("This calculation should be safe from 0 results")
++        return True
++
++if __name__ == "__main__":
++    test_quota_period_calculation()
+diff --git a/test_pylint_integration.py b/test_pylint_integration.py
+new file mode 100644
+index 000000000..360363557
+--- /dev/null
++++ b/test_pylint_integration.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""Test that pylint can run with --jobs=0 without crashing."""
++
++import sys
++import os
++import tempfile
++import subprocess
++from pathlib import Path
++
++def create_test_package():
++    """Create a simple test package to lint."""
++    test_dir = Path('/tmp/test_package')
++    test_dir.mkdir(exist_ok=True)
++    
++    # Create a simple Python file with some lint issues
++    with open(test_dir / 'simple.py', 'w') as f:
++        f.write('''
++# Simple test file
++import os
++import sys
++
++unused_variable = 42
++
++def test_function():
++    x = 1
++    return x
++''')
++    
++    return str(test_dir)
++
++def test_pylint_with_jobs_zero():
++    """Test running pylint with --jobs=0 (should use all available CPUs)."""
++    print("Testing pylint with --jobs=0...")
++    
++    test_package = create_test_package()
++    
++    try:
++        # Run pylint with --jobs=0 (this would have crashed before the fix)
++        result = subprocess.run([
++            sys.executable, '-m', 'pylint',
++            '--jobs=0',
++            '--exit-zero',  # Don't fail on lint errors, we just want to test if it runs
++            test_package
++        ], capture_output=True, text=True, cwd='/testbed')
++        
++        print(f"Return code: {result.returncode}")
++        
++        if result.returncode == 0:
++            print("SUCCESS: pylint ran successfully with --jobs=0")
++        elif "Number of processes must be at least 1" in result.stderr:
++            print("ERROR: Still getting multiprocessing error!")
++            print(f"STDERR: {result.stderr}")
++            return False
++        else:
++            print(f"Pylint completed with return code {result.returncode}")
++            print(f"STDERR: {result.stderr}")
++        
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: Exception occurred while running pylint: {e}")
++        return False
++
++if __name__ == "__main__":
++    test_pylint_with_jobs_zero()

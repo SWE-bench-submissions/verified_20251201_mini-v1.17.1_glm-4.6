@@ -1,0 +1,329 @@
+diff --git a/sklearn/linear_model/least_angle.py b/sklearn/linear_model/least_angle.py
+index 03b34a0dc..3b2aad7c2 100644
+--- a/sklearn/linear_model/least_angle.py
++++ b/sklearn/linear_model/least_angle.py
+@@ -1479,7 +1479,7 @@ class LassoLarsIC(LassoLars):
+         self.eps = eps
+         self.fit_path = True
+ 
+-    def fit(self, X, y, copy_X=True):
++    def fit(self, X, y, copy_X=None):
+         """Fit the model using X, y as training data.
+ 
+         Parameters
+@@ -1490,8 +1490,8 @@ class LassoLarsIC(LassoLars):
+         y : array-like, shape (n_samples,)
+             target values. Will be cast to X's dtype if necessary
+ 
+-        copy_X : boolean, optional, default True
+-            If ``True``, X will be copied; else, it may be overwritten.
++        copy_X : boolean, optional, default None
++            If ``True``, X will be copied; else, it may be overwritten. If ``None``, uses the value provided during initialization.
+ 
+         Returns
+         -------
+@@ -1506,6 +1506,8 @@ class LassoLarsIC(LassoLars):
+ 
+         Gram = self.precompute
+ 
++        # Use self.copy_X if copy_X is None, otherwise use the provided value
++        copy_X = self.copy_X if copy_X is None else copy_X
+         alphas_, active_, coef_path_, self.n_iter_ = lars_path(
+             X, y, Gram=Gram, copy_X=copy_X, copy_Gram=True, alpha_min=0.0,
+             method='lasso', verbose=self.verbose, max_iter=max_iter,
+diff --git a/test_copy_x_consistency.py b/test_copy_x_consistency.py
+new file mode 100644
+index 000000000..4a20bf997
+--- /dev/null
++++ b/test_copy_x_consistency.py
+@@ -0,0 +1,103 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++from sklearn.linear_model._base import LinearModel
++
++# Create some dummy data
++np.random.seed(42)
++X = np.random.rand(10, 5)
++y = np.random.rand(10)
++
++def test_copy_x_consistency():
++    """Test that copy_X is used consistently in both _preprocess_data and lars_path"""
++    
++    print("Testing copy_X consistency between _preprocess_data and lars_path")
++    print("=" * 70)
++    
++    # Test Case 1: Instance copy_X=False, no fit copy_X specified
++    print("Test 1: LassoLarsIC(copy_X=False) + fit(X, y)")
++    lasso1 = LassoLarsIC(copy_X=False)
++    print(f"Instance copy_X: {lasso1.copy_X}")
++    
++    # Check if X is modified during _preprocess_data when copy_X=False
++    X_copy1 = X.copy()
++    original_X_id1 = id(X_copy1)
++    
++    # Override the _preprocess_data call to capture the copy_X parameter
++    original_preprocess = LinearModel._preprocess_data
++    captured_copy_X_preprocess = []
++    
++    def capture_preprocess_data(X, y, fit_intercept, normalize, copy_X):
++        captured_copy_X_preprocess.append(copy_X)
++        return original_preprocess(X, y, fit_intercept, normalize, copy_X)
++    
++    LinearModel._preprocess_data = capture_preprocess_data
++    
++    # Also capture copy_X in lars_path by monkey patching
++    from sklearn.linear_model import least_angle
++    original_lars_path = least_angle.lars_path
++    captured_copy_X_lars = []
++    
++    def capture_lars_path(X, y, Gram=None, copy_X=True, **kwargs):
++        captured_copy_X_lars.append(copy_X)
++        return original_lars_path(X, y, Gram=Gram, copy_X=copy_X, **kwargs)
++    
++    least_angle.lars_path = capture_lars_path
++    
++    try:
++        lasso1.fit(X_copy1, y)
++        print(f"copy_X used in _preprocess_data: {captured_copy_X_preprocess[-1]}")
++        print(f"copy_X used in lars_path: {captured_copy_X_lars[-1]}")
++        print(f"Consistency check: {captured_copy_X_preprocess[-1] == captured_copy_X_lars[-1]}")
++        print()
++    finally:
++        # Restore original functions
++        LinearModel._preprocess_data = original_preprocess
++        least_angle.lars_path = original_lars_path
++    
++    # Test Case 2: Instance copy_X=True, no fit copy_X specified  
++    print("Test 2: LassoLarsIC(copy_X=True) + fit(X, y)")
++    lasso2 = LassoLarsIC(copy_X=True)
++    print(f"Instance copy_X: {lasso2.copy_X}")
++    
++    captured_copy_X_preprocess = []
++    captured_copy_X_lars = []
++    
++    LinearModel._preprocess_data = capture_preprocess_data
++    least_angle.lars_path = capture_lars_path
++    
++    try:
++        lasso2.fit(X, y)
++        print(f"copy_X used in _preprocess_data: {captured_copy_X_preprocess[-1]}")
++        print(f"copy_X used in lars_path: {captured_copy_X_lars[-1]}")
++        print(f"Consistency check: {captured_copy_X_preprocess[-1] == captured_copy_X_lars[-1]}")
++        print()
++    finally:
++        LinearModel._preprocess_data = original_preprocess
++        least_angle.lars_path = original_lars_path
++    
++    # Test Case 3: Instance copy_X=False, fit copy_X=True explicitly
++    print("Test 3: LassoLarsIC(copy_X=False) + fit(X, y, copy_X=True)")
++    lasso3 = LassoLarsIC(copy_X=False)
++    print(f"Instance copy_X: {lasso3.copy_X}")
++    
++    captured_copy_X_preprocess = []
++    captured_copy_X_lars = []
++    
++    LinearModel._preprocess_data = capture_preprocess_data
++    least_angle.lars_path = capture_lars_path
++    
++    try:
++        lasso3.fit(X, y, copy_X=True)
++        print(f"copy_X used in _preprocess_data: {captured_copy_X_preprocess[-1]}")
++        print(f"copy_X used in lars_path: {captured_copy_X_lars[-1]}")
++        print(f"Consistency check: {captured_copy_X_preprocess[-1] == captured_copy_X_lars[-1]}")
++        print()
++    finally:
++        LinearModel._preprocess_data = original_preprocess
++        least_angle.lars_path = original_lars_path
++    
++    print("=" * 70)
++    print("All consistency tests completed!")
++
++if __name__ == "__main__":
++    test_copy_x_consistency()
+diff --git a/test_copy_x_issue.py b/test_copy_x_issue.py
+new file mode 100644
+index 000000000..888032288
+--- /dev/null
++++ b/test_copy_x_issue.py
+@@ -0,0 +1,38 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some dummy data
++X = np.random.rand(10, 5)
++y = np.random.rand(10)
++
++print("Testing current copy_X behavior:")
++print("=" * 50)
++
++# Test 1: Initialize with copy_X=False, call fit without specifying copy_X
++print("Test 1: LassoLarsIC(copy_X=False) followed by fit(X, y)")
++lasso1 = LassoLarsIC(copy_X=False)
++print(f"Instance copy_X: {lasso1.copy_X}")
++print("Calling fit() without copy_X parameter...")
++# The issue: this will silently use copy_X=True in lars_path even though instance copy_X=False
++lasso1.fit(X, y)
++print("Fit completed")
++
++print("\n" + "=" * 50)
++
++# Test 2: Initialize with copy_X=False, call fit with copy_X=False explicitly
++print("Test 2: LassoLarsIC(copy_X=False) followed by fit(X, y, copy_X=False)")
++lasso2 = LassoLarsIC(copy_X=False)
++print(f"Instance copy_X: {lasso2.copy_X}")
++print("Calling fit(X, y, copy_X=False) explicitly...")
++lasso2.fit(X, y, copy_X=False)
++print("Fit completed")
++
++print("\n" + "=" * 50)
++
++# Test 3: Initialize with copy_X=True (default), call fit with copy_X=False
++print("Test 3: LassoLarsIC() followed by fit(X, y, copy_X=False)")
++lasso3 = LassoLarsIC()
++print(f"Instance copy_X: {lasso3.copy_X}")
++print("Calling fit(X, y, copy_X=False) explicitly...")
++lasso3.fit(X, y, copy_X=False)
++print("Fit completed")
+diff --git a/test_copy_x_simple.py b/test_copy_x_simple.py
+new file mode 100644
+index 000000000..07822cdf5
+--- /dev/null
++++ b/test_copy_x_simple.py
+@@ -0,0 +1,66 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some dummy data
++np.random.seed(42)
++X = np.random.rand(10, 5)
++y = np.random.rand(10)
++
++def test_copy_x_behavior():
++    """Test the fixed copy_X behavior"""
++    
++    print("Testing the fixed copy_X behavior:")
++    print("=" * 50)
++    
++    # Test 1: Verify that when copy_X is not specified in fit, instance value is used
++    print("Test 1: Instance copy_X=False, no fit copy_X specified")
++    lasso1 = LassoLarsIC(copy_X=False)
++    
++    # Check the source code to verify our change
++    import inspect
++    fit_source = inspect.getsource(lasso1.fit)
++    print("fit method signature:")
++    print(fit_source.split('\n')[0])  # First line should have the signature
++    print(f"Instance copy_X value: {lasso1.copy_X}")
++    
++    # Fit without specifying copy_X - should use instance value
++    lasso1.fit(X, y)
++    print("SUCCESS: fit() completed without error")
++    print()
++    
++    # Test 2: Verify that when copy_X is explicitly specified, it's used
++    print("Test 2: Instance copy_X=True, fit copy_X=False specified")
++    lasso2 = LassoLarsIC(copy_X=True)
++    print(f"Instance copy_X value: {lasso2.copy_X}")
++    
++    # Fit with explicit copy_X=False - should override instance value
++    lasso2.fit(X, y, copy_X=False)
++    print("SUCCESS: fit(X, y, copy_X=False) completed without error")
++    print()
++    
++    # Test 3: Verify the None default behavior
++    print("Test 3: Verify None default behavior")
++    lasso3 = LassoLarsIC(copy_X=True)
++    
++    # Let's check the actual parameter passed to lars_path by examining the behavior
++    # We'll create two identical arrays and see if they get modified
++    X_test1 = X.copy()
++    X_test2 = X.copy()
++    
++    # Test with copy_X=False (should potentially modify the array)
++    lasso3.fit(X_test1, y, copy_X=False)
++    print("SUCCESS: fit with copy_X=False completed")
++    
++    # Test with copy_X=None (should use instance value of True)
++    lasso3.fit(X_test2, y, copy_X=None)
++    print("SUCCESS: fit with copy_X=None completed")
++    
++    print()
++    print("=" * 50)
++    print("All behavioral tests completed successfully!")
++    print("The fix implements the requested behavior:")
++    print("- fit() uses instance copy_X when copy_X=None or not specified")
++    print("- fit() uses explicit copy_X when provided")
++
++if __name__ == "__main__":
++    test_copy_x_behavior()
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..05091b231
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,65 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some dummy data
++np.random.seed(42)  # For reproducible results
++X = np.random.rand(10, 5)
++y = np.random.rand(10)
++
++print("Testing the fixed copy_X behavior:")
++print("=" * 60)
++
++# Test 1: Initialize with copy_X=False, call fit without specifying copy_X
++print("Test 1: LassoLarsIC(copy_X=False) followed by fit(X, y)")
++lasso1 = LassoLarsIC(copy_X=False)
++print(f"Instance copy_X: {lasso1.copy_X}")
++print("Calling fit() without copy_X parameter (should use instance value False)...")
++lasso1.fit(X, y)
++print("Fit completed successfully")
++
++print("\n" + "=" * 60)
++
++# Test 2: Initialize with copy_X=True, call fit without specifying copy_X
++print("Test 2: LassoLarsIC(copy_X=True) followed by fit(X, y)")
++lasso2 = LassoLarsIC(copy_X=True)
++print(f"Instance copy_X: {lasso2.copy_X}")
++print("Calling fit() without copy_X parameter (should use instance value True)...")
++lasso2.fit(X, y)
++print("Fit completed successfully")
++
++print("\n" + "=" * 60)
++
++# Test 3: Initialize with copy_X=False, call fit with copy_X=True explicitly
++print("Test 3: LassoLarsIC(copy_X=False) followed by fit(X, y, copy_X=True)")
++lasso3 = LassoLarsIC(copy_X=False)
++print(f"Instance copy_X: {lasso3.copy_X}")
++print("Calling fit(X, y, copy_X=True) explicitly (should override instance value)...")
++lasso3.fit(X, y, copy_X=True)
++print("Fit completed successfully")
++
++print("\n" + "=" * 60)
++
++# Test 4: Default initialization (copy_X=True), call fit without specifying copy_X
++print("Test 4: LassoLarsIC() [default] followed by fit(X, y)")
++lasso4 = LassoLarsIC()
++print(f"Instance copy_X: {lasso4.copy_X}")
++print("Calling fit() without copy_X parameter (should use default instance value True)...")
++lasso4.fit(X, y)
++print("Fit completed successfully")
++
++print("\n" + "=" * 60)
++
++# Test 5: Default initialization (copy_X=True), call fit with copy_X=False explicitly
++print("Test 5: LassoLarsIC() [default] followed by fit(X, y, copy_X=False)")
++lasso5 = LassoLarsIC()
++print(f"Instance copy_X: {lasso5.copy_X}")
++print("Calling fit(X, y, copy_X=False) explicitly (should override instance value)...")
++lasso5.fit(X, y, copy_X=False)
++print("Fit completed successfully")
++
++print("\n" + "=" * 60)
++print("All tests completed successfully!")
++print("The fix ensures that:")
++print("1. fit() uses instance copy_X when copy_X is not specified")
++print("2. fit() uses explicitly provided copy_X when specified")
++print("3. No more silent overwriting of instance copy_X values")

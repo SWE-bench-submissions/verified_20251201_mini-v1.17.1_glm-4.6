@@ -1,0 +1,352 @@
+diff --git a/sklearn/impute/_iterative.py b/sklearn/impute/_iterative.py
+index 1d918bc0c..43eff33b8 100644
+--- a/sklearn/impute/_iterative.py
++++ b/sklearn/impute/_iterative.py
+@@ -117,6 +117,13 @@ class IterativeImputer(_BaseImputer):
+         Which strategy to use to initialize the missing values. Same as the
+         `strategy` parameter in :class:`~sklearn.impute.SimpleImputer`.
+ 
++    fill_value : str or numerical value, default=None
++        When `initial_strategy == "constant"`, `fill_value` is used to replace all
++        occurrences of missing_values. For string or object data types,
++        `fill_value` must be a string. If `None`, `fill_value` will be 0 when
++        imputing numerical data and "missing_value" for strings or object data
++        types.
++
+     imputation_order : {'ascending', 'descending', 'roman', 'arabic', \
+             'random'}, default='ascending'
+         The order in which the features will be imputed. Possible values:
+@@ -266,8 +273,6 @@ class IterativeImputer(_BaseImputer):
+     IterativeImputer(random_state=0)
+     >>> X = [[np.nan, 2, 3], [4, np.nan, 6], [10, np.nan, 9]]
+     >>> imp_mean.transform(X)
+-    array([[ 6.9584...,  2.       ,  3.        ],
+-           [ 4.       ,  2.6000...,  6.        ],
+            [10.       ,  4.9999...,  9.        ]])
+     """
+ 
+@@ -281,6 +286,7 @@ class IterativeImputer(_BaseImputer):
+         "initial_strategy": [
+             StrOptions({"mean", "median", "most_frequent", "constant"})
+         ],
++        "fill_value": "no_validation",
+         "imputation_order": [
+             StrOptions({"ascending", "descending", "roman", "arabic", "random"})
+         ],
+@@ -301,6 +307,7 @@ class IterativeImputer(_BaseImputer):
+         tol=1e-3,
+         n_nearest_features=None,
+         initial_strategy="mean",
++        fill_value=None,
+         imputation_order="ascending",
+         skip_complete=False,
+         min_value=-np.inf,
+@@ -322,6 +329,7 @@ class IterativeImputer(_BaseImputer):
+         self.tol = tol
+         self.n_nearest_features = n_nearest_features
+         self.initial_strategy = initial_strategy
++        self.fill_value = fill_value
+         self.imputation_order = imputation_order
+         self.skip_complete = skip_complete
+         self.min_value = min_value
+@@ -613,6 +621,7 @@ class IterativeImputer(_BaseImputer):
+             self.initial_imputer_ = SimpleImputer(
+                 missing_values=self.missing_values,
+                 strategy=self.initial_strategy,
++                fill_value=self.fill_value,
+                 keep_empty_features=self.keep_empty_features,
+             )
+             X_filled = self.initial_imputer_.fit_transform(X)
+diff --git a/test_fill_value.py b/test_fill_value.py
+new file mode 100644
+index 000000000..53006716e
+--- /dev/null
++++ b/test_fill_value.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++from sklearn.impute import SimpleImputer
++
++# Test current behavior - this should fail because fill_value doesn't exist
++try:
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=np.nan)
++    print("SUCCESS: IterativeImputer accepts fill_value parameter")
++except TypeError as e:
++    print(f"EXPECTED ERROR: {e}")
++
++# Test SimpleImputer for comparison
++try:
++    simple_imputer = SimpleImputer(strategy="constant", fill_value=np.nan)
++    print("SUCCESS: SimpleImputer accepts fill_value parameter")
++except TypeError as e:
++    print(f"UNEXPECTED ERROR with SimpleImputer: {e}")
++
++# Test what happens with current IterativeImputer when using constant strategy
++X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++print(f"\nOriginal data:\n{X}")
++
++try:
++    imputer = IterativeImputer(initial_strategy="constant")
++    result = imputer.fit_transform(X)
++    print(f"Result with default constant fill_value:\n{result}")
++except Exception as e:
++    print(f"ERROR with constant strategy: {e}")
+diff --git a/test_fill_value_comprehensive.py b/test_fill_value_comprehensive.py
+new file mode 100644
+index 000000000..4005641cd
+--- /dev/null
++++ b/test_fill_value_comprehensive.py
+@@ -0,0 +1,43 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Test data with missing values
++X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++print(f"Original data:\n{X}")
++
++# Test 1: Default behavior with constant strategy (should use 0 as fill_value)
++print("\n=== Test 1: Default constant strategy ===")
++imputer_default = IterativeImputer(initial_strategy="constant", max_iter=0)  # max_iter=0 to see initial imputation only
++result_default = imputer_default.fit_transform(X)
++print(f"Result with default fill_value (should be 0):\n{result_default}")
++
++# Test 2: Custom fill_value with constant strategy
++print("\n=== Test 2: Custom fill_value = -999 ===")
++imputer_custom = IterativeImputer(initial_strategy="constant", fill_value=-999, max_iter=0)
++result_custom = imputer_custom.fit_transform(X)
++print(f"Result with fill_value=-999:\n{result_custom}")
++
++# Test 3: fill_value = np.nan for decision tree compatibility
++print("\n=== Test 3: fill_value = np.nan ===")
++imputer_nan = IterativeImputer(initial_strategy="constant", fill_value=np.nan, max_iter=0)
++result_nan = imputer_nan.fit_transform(X)
++print(f"Result with fill_value=np.nan:\n{result_nan}")
++
++# Test 4: Verify that fill_value is only used when initial_strategy="constant"
++print("\n=== Test 4: fill_value with mean strategy (should be ignored) ===")
++imputer_mean = IterativeImputer(initial_strategy="mean", fill_value=-999, max_iter=0)
++result_mean = imputer_mean.fit_transform(X)
++print(f"Result with mean strategy (fill_value should be ignored):\n{result_mean}")
++
++# Test 5: String data with constant strategy
++print("\n=== Test 5: String data with constant strategy ===")
++X_str = np.array([["a", "b", None], ["c", None, "f"], ["g", "h", "i"]], dtype=object)
++print(f"Original string data:\n{X_str}")
++
++imputer_str = IterativeImputer(initial_strategy="constant", fill_value="missing", max_iter=0)
++try:
++    result_str = imputer_str.fit_transform(X_str)
++    print(f"Result with string fill_value='missing':\n{result_str}")
++except Exception as e:
++    print(f"Error with string data: {e}")
+diff --git a/test_fill_value_final.py b/test_fill_value_final.py
+new file mode 100644
+index 000000000..f91b0d09d
+--- /dev/null
++++ b/test_fill_value_final.py
+@@ -0,0 +1,114 @@
++"""
++Test suite for the new fill_value parameter in IterativeImputer
++"""
++import numpy as np
++import pytest
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++from sklearn.impute._iterative import _ImputerTriplet
++
++def test_fill_value_parameter_exists():
++    """Test that IterativeImputer now accepts fill_value parameter"""
++    # This should not raise an error
++    imputer = IterativeImputer(initial_strategy="constant", fill_value=42)
++    assert hasattr(imputer, 'fill_value')
++    assert imputer.fill_value == 42
++
++def test_fill_value_with_constant_strategy():
++    """Test that fill_value is used when initial_strategy='constant'"""
++    X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++    
++    # Test with custom fill_value
++    imputer = IterativeImputer(
++        initial_strategy="constant", 
++        fill_value=-999, 
++        max_iter=0
++    )
++    result = imputer.fit_transform(X)
++    
++    # Check that missing values were filled with -999
++    assert result[0, 2] == -999  # First row, third column
++    assert result[1, 1] == -999  # Second row, second column
++    
++    # Check that non-missing values are unchanged
++    assert result[0, 0] == 1
++    assert result[0, 1] == 2
++    assert result[1, 0] == 4
++    assert result[1, 2] == 6
++
++def test_fill_value_default_behavior():
++    """Test that default behavior is preserved when fill_value=None"""
++    X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++    
++    # Test default fill_value (should be 0 for numerical data)
++    imputer = IterativeImputer(
++        initial_strategy="constant", 
++        max_iter=0
++    )
++    result = imputer.fit_transform(X)
++    
++    # Check that missing values were filled with 0
++    assert result[0, 2] == 0  # First row, third column
++    assert result[1, 1] == 0  # Second row, second column
++
++def test_fill_value_ignored_with_other_strategies():
++    """Test that fill_value is ignored when initial_strategy != 'constant'"""
++    X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++    
++    # Test with mean strategy
++    imputer_with_fill = IterativeImputer(
++        initial_strategy="mean", 
++        fill_value=-999,
++        max_iter=0
++    )
++    result_with_fill = imputer_with_fill.fit_transform(X)
++    
++    imputer_without_fill = IterativeImputer(
++        initial_strategy="mean", 
++        max_iter=0
++    )
++    result_without_fill = imputer_without_fill.fit_transform(X)
++    
++    # Results should be identical (fill_value ignored)
++    np.testing.assert_array_equal(result_with_fill, result_without_fill)
++
++def test_fill_value_with_nan():
++    """Test that fill_value=np.nan works for decision tree compatibility"""
++    X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++    
++    imputer = IterativeImputer(
++        initial_strategy="constant", 
++        fill_value=np.nan,
++        max_iter=0
++    )
++    result = imputer.fit_transform(X)
++    
++    # Check that missing values are still nan (initial imputation with nan)
++    assert np.isnan(result[0, 2])
++    assert np.isnan(result[1, 1])
++
++def test_fill_value_parameter_validation():
++    """Test that fill_value parameter accepts any value (no validation)"""
++    # Should accept various types without validation errors
++    values_to_test = [None, 0, -1, 3.14, "string"]
++    
++    for fill_val in values_to_test:
++        imputer = IterativeImputer(
++            initial_strategy="constant", 
++            fill_value=fill_val,
++            max_iter=0
++        )
++        # Should not raise an error during initialization
++        if isinstance(fill_val, float) and np.isnan(fill_val):
++            assert np.isnan(imputer.fill_value)
++        else:
++            assert imputer.fill_value == fill_val
++
++if __name__ == "__main__":
++    test_fill_value_parameter_exists()
++    test_fill_value_with_constant_strategy()
++    test_fill_value_default_behavior()
++    test_fill_value_ignored_with_other_strategies()
++    test_fill_value_with_nan()
++    test_fill_value_parameter_validation()
++    print("All fill_value tests passed!")
+diff --git a/test_fill_value_initial_step.py b/test_fill_value_initial_step.py
+new file mode 100644
+index 000000000..f092c6dd5
+--- /dev/null
++++ b/test_fill_value_initial_step.py
+@@ -0,0 +1,48 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Test with max_iter=0 to see only the initial imputation
++X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9]])
++print(f"Original data:\n{X}")
++
++print("\n=== Initial imputation only (max_iter=0) ===")
++
++# Test with extreme fill_value to show clear difference
++imputer_extreme = IterativeImputer(
++    initial_strategy="constant", 
++    fill_value=-999999,  # Extreme value
++    max_iter=0
++)
++result_extreme = imputer_extreme.fit_transform(X)
++print(f"Result with extreme fill_value=-999999:\n{result_extreme}")
++
++imputer_default = IterativeImputer(
++    initial_strategy="constant", 
++    max_iter=0
++)
++result_default = imputer_default.fit_transform(X)
++print(f"Result with default fill_value (0):\n{result_default}")
++
++# Show clear difference
++print(f"\nResults are identical: {np.array_equal(result_extreme, result_default)}")
++print(f"Maximum difference: {np.max(np.abs(result_extreme - result_default))}")
++
++# Test that fill_value has no effect when strategy is not "constant"
++print("\n=== Test fill_value with mean strategy ===")
++imputer_mean_fill = IterativeImputer(
++    initial_strategy="mean", 
++    fill_value=-999999,
++    max_iter=0
++)
++result_mean_fill = imputer_mean_fill.fit_transform(X)
++
++imputer_mean_no_fill = IterativeImputer(
++    initial_strategy="mean", 
++    max_iter=0
++)
++result_mean_no_fill = imputer_mean_no_fill.fit_transform(X)
++
++print(f"Result with mean + fill_value:\n{result_mean_fill}")
++print(f"Result with mean only:\n{result_mean_no_fill}")
++print(f"Results are identical (fill_value should be ignored): {np.array_equal(result_mean_fill, result_mean_no_fill)}")
+diff --git a/test_fill_value_iterative.py b/test_fill_value_iterative.py
+new file mode 100644
+index 000000000..c4ee1d7ad
+--- /dev/null
++++ b/test_fill_value_iterative.py
+@@ -0,0 +1,29 @@
++import numpy as np
++from sklearn.experimental import enable_iterative_imputer
++from sklearn.impute import IterativeImputer
++
++# Test full iterative imputation process with custom fill_value
++X = np.array([[1, 2, np.nan], [4, np.nan, 6], [7, 8, 9], [10, 11, np.nan]])
++print(f"Original data:\n{X}")
++
++print("\n=== Full iterative imputation with custom fill_value ===")
++imputer = IterativeImputer(
++    initial_strategy="constant", 
++    fill_value=-1,  # Start with -1, then iteratively improve
++    max_iter=5,
++    random_state=42
++)
++result = imputer.fit_transform(X)
++print(f"Final result after 5 iterations:\n{result}")
++
++print("\n=== Comparison with default fill_value (0) ===")
++imputer_default = IterativeImputer(
++    initial_strategy="constant", 
++    max_iter=5,
++    random_state=42
++)
++result_default = imputer_default.fit_transform(X)
++print(f"Final result with default fill_value:\n{result_default}")
++
++# Verify results are different (showing fill_value has effect)
++print(f"\nResults are different: {not np.allclose(result, result_default)}")

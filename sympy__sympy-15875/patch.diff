@@ -1,0 +1,277 @@
+diff --git a/fix_add.py b/fix_add.py
+new file mode 100644
+index 0000000000..0acc57fde6
+--- /dev/null
++++ b/fix_add.py
+@@ -0,0 +1,31 @@
++with open('./sympy/core/add.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the problematic lines and fix them
++fixed_lines = []
++for i, line in enumerate(lines):
++    if 'if im and not im_or_z:' in line:
++        # Skip this line and the next line (return False)
++        continue
++    elif 'return False' in line and i > 0 and 'if im and not im_or_z:' in lines[i-1]:
++        # Skip the return False line after the problematic if
++        continue
++    elif 'if b.is_zero:' in line:
++        fixed_lines.append(line)
++        # Add the simple return True after if b.is_zero:
++        fixed_lines.append('            return True\n')
++        # Skip the next two lines (the problematic if conditions)
++        continue
++    elif line.strip() == 'if not im_or_z and not im:' and 'if b.is_zero:' in lines[i-2]:
++        # Skip this line as it's part of the problematic logic
++        continue
++    elif line.strip() == 'return True' and 'if not im_or_z and not im:' in lines[i-1]:
++        # Skip this line as it's part of the problematic logic  
++        continue
++    else:
++        fixed_lines.append(line)
++
++with open('./sympy/core/add.py', 'w') as f:
++    f.writelines(fixed_lines)
++
++print("Fix applied successfully!")
+diff --git a/new_eval_is_zero.py b/new_eval_is_zero.py
+new file mode 100644
+index 0000000000..cc1302ffa2
+--- /dev/null
++++ b/new_eval_is_zero.py
+@@ -0,0 +1,82 @@
++# Read the original file
++with open('./sympy/core/add.py', 'r') as f:
++    content = f.read()
++
++# Find the _eval_is_zero method and replace it with the fixed version
++old_method = '''    def _eval_is_zero(self):
++        if self.is_commutative is False:
++            # issue 10528: there is no way to know if a nc symbol
++            # is zero or not
++            return
++        nz = []
++        z = 0
++        im_or_z = False
++        im = False
++        for a in self.args:
++            if a.is_real:
++                if a.is_zero:
++                    z += 1
++                elif a.is_zero is False:
++                    nz.append(a)
++                else:
++                    return
++            elif a.is_imaginary:
++                im = True
++            elif (S.ImaginaryUnit*a).is_real:
++                im_or_z = True
++            else:
++                return
++        if z == len(self.args):
++            return True
++        if len(nz) == len(self.args):
++            return None
++        b = self.func(*nz)
++        if b.is_zero:
++            if not im_or_z and not im:
++                return True
++            if im and not im_or_z:
++                return False
++        if b.is_zero is False:
++            return False'''
++
++new_method = '''    def _eval_is_zero(self):
++        if self.is_commutative is False:
++            # issue 10528: there is no way to know if a nc symbol
++            # is zero or not
++            return
++        nz = []
++        z = 0
++        im_or_z = False
++        im = False
++        for a in self.args:
++            if a.is_real:
++                if a.is_zero:
++                    z += 1
++                elif a.is_zero is False:
++                    nz.append(a)
++                else:
++                    return
++            elif a.is_imaginary:
++                im = True
++            elif (S.ImaginaryUnit*a).is_real:
++                im_or_z = True
++            else:
++                return
++        if z == len(self.args):
++            return True
++        if len(nz) == len(self.args):
++            return None
++        b = self.func(*nz)
++        if b.is_zero:
++            return True
++        if b.is_zero is False:
++            return False'''
++
++# Replace the old method with the new one
++content = content.replace(old_method, new_method)
++
++# Write the fixed content back
++with open('./sympy/core/add.py', 'w') as f:
++    f.write(content)
++
++print("Fixed _eval_is_zero method!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a78d005719
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++from sympy import I, simplify
++
++# Reproduce the issue described in the PR
++e = -2*I + (1 + I)**2
++print("Expression:", e)
++print("e.is_zero:", e.is_zero)
++print("simplify(e).is_zero:", simplify(e).is_zero)
++
++# Let's also check what simplify(e) gives us
++print("simplify(e):", simplify(e))
++
++# Let's analyze the expression components
++print("\nAnalysis:")
++print("e.args:", e.args)
++for arg in e.args:
++    print(f"  {arg}: is_zero={arg.is_zero}, is_real={arg.is_real}, is_imaginary={arg.is_imaginary}")
+diff --git a/sympy/core/add.py b/sympy/core/add.py
+index 83a5f2aedc..b0b0cb7297 100644
+--- a/sympy/core/add.py
++++ b/sympy/core/add.py
+@@ -558,10 +558,7 @@ def _eval_is_zero(self):
+             return None
+         b = self.func(*nz)
+         if b.is_zero:
+-            if not im_or_z and not im:
+-                return True
+-            if im and not im_or_z:
+-                return False
++            return True
+         if b.is_zero is False:
+             return False
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..096e1a6d02
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,46 @@
++from sympy import I, symbols, sqrt, pi
++
++# Test some edge cases that might be affected by the change
++
++print("=== Edge Case Tests ===")
++
++# Test case where there are mixed real and imaginary parts
++print("Test 1: Mixed real and imaginary that don't cancel")
++expr1 = 1 + I + 2 + 3*I
++print(f"Expression: {expr1}")
++print(f"is_zero: {expr1.is_zero}")
++print(f"simplify: {expr1.simplify()}")
++print()
++
++# Test case with more complex expressions
++print("Test 2: Complex expression with imaginary parts")
++expr2 = I*sqrt(2) + I*(-sqrt(2))
++print(f"Expression: {expr2}")
++print(f"is_zero: {expr2.is_zero}")
++print(f"simplify: {expr2.simplify()}")
++print()
++
++# Test case with pi and I
++print("Test 3: Expression with pi and I")
++expr3 = pi*I + (-pi*I)
++print(f"Expression: {expr3}")
++print(f"is_zero: {expr3.is_zero}")
++print(f"simplify: {expr3.simplify()}")
++print()
++
++# Test case that should remain None (cannot determine)
++print("Test 4: Expression that should remain None")
++x = symbols('x')
++expr4 = x + I
++print(f"Expression: {expr4}")
++print(f"is_zero: {expr4.is_zero}")
++print(f"simplify: {expr4.simplify()}")
++print()
++
++# Test case with zero and imaginary
++print("Test 5: Zero + imaginary")
++expr5 = 0 + I + (-I)
++print(f"Expression: {expr5}")
++print(f"is_zero: {expr5.is_zero}")
++print(f"simplify: {expr5.simplify()}")
++print()
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..55cc1a170f
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,56 @@
++from sympy import I, simplify, symbols, Integer
++
++def test_case(expr, expected_zero, description):
++    # Handle the case where expr evaluates to a plain integer
++    try:
++        result = expr.is_zero
++        simplified_result = simplify(expr).is_zero
++        print(f"{description}:")
++        print(f"  Expression: {expr}")
++        print(f"  is_zero: {result}")
++        print(f"  simplify(expr).is_zero: {simplified_result}")
++        if result == expected_zero:
++            print(f"  ✓ PASS: is_zero == expected ({expected_zero})")
++        else:
++            print(f"  ✗ FAIL: is_zero ({result}) != expected ({expected_zero})")
++        if result == simplified_result:
++            print(f"  ✓ CONSISTENT: is_zero matches simplify(expr).is_zero")
++        else:
++            print(f"  ✗ INCONSISTENT: is_zero ({result}) != simplify(expr).is_zero ({simplified_result})")
++        print()
++    except AttributeError:
++        # Plain Python integers don't have is_zero method
++        actual_result = expr == 0
++        print(f"{description}:")
++        print(f"  Expression: {expr} (plain integer)")
++        print(f"  expr == 0: {actual_result}")
++        if actual_result == expected_zero:
++            print(f"  ✓ PASS: expr == 0 == expected ({expected_zero})")
++        else:
++            print(f"  ✗ FAIL: expr == 0 ({actual_result}) != expected ({expected_zero})")
++        print()
++
++# Test the original issue
++test_case(-2*I + (1 + I)**2, True, "Original issue from PR")
++
++# Test other cases where imaginary terms should cancel
++test_case(2*I + (-2*I), True, "Simple imaginary cancellation")
++test_case(3*I + (I + (-4*I)), True, "Complex imaginary cancellation")
++
++# Test cases that should be False
++test_case(2*I + I, False, "Non-zero imaginary sum")
++test_case(1 + I, False, "Mixed real and imaginary")
++
++# Test cases with symbols - these might actually be determined correctly
++x = symbols('x')
++test_case(x + (-x), True, "Symbol cancellation")  # This can actually be determined
++test_case(x*I + (-x*I), True, "Symbolic imaginary cancellation")  # This can actually be determined
++
++# Test real number cases using SymPy integers to avoid the AttributeError
++test_case(Integer(2) + Integer(-2), True, "Real number cancellation")
++test_case(Integer(1) + Integer(-1), True, "Another real cancellation")
++test_case(Integer(5) + Integer(3), False, "Non-zero real sum")
++
++# Test mixed cases
++test_case(1 + I + (-1) + (-I), True, "Mixed cancellation")
++test_case(1 + 2*I + (-1), False, "Partial cancellation with remaining imaginary")  # This should be False, not None

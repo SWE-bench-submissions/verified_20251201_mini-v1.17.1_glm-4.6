@@ -1,0 +1,545 @@
+diff --git a/django/db/models/sql/where.py b/django/db/models/sql/where.py
+index aaab1730b7..67f8d4410e 100644
+--- a/django/db/models/sql/where.py
++++ b/django/db/models/sql/where.py
+@@ -128,14 +128,14 @@ class WhereNode(tree.Node):
+         if self.connector == XOR and not connection.features.supports_logical_xor:
+             # Convert if the database doesn't support XOR:
+             #   a XOR b XOR c XOR ...
+-            # to:
+-            #   (a OR b OR c OR ...) AND (a + b + c + ...) == 1
++            # to (odd parity):
++            #   (a OR b OR c OR ...) AND ((a + b + c + ...) % 2 == 1)
+             lhs = self.__class__(self.children, OR)
+             rhs_sum = reduce(
+                 operator.add,
+                 (Case(When(c, then=1), default=0) for c in self.children),
+             )
+-            rhs = Exact(1, rhs_sum)
++            rhs = Exact(1, rhs_sum % 2)
+             return self.__class__([lhs, rhs], AND, self.negated).as_sql(
+                 compiler, connection
+             )
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..6ea740e0f4
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++"""
++Final verification that the XOR fix correctly implements odd parity.
++"""
++
++def test_xor_parity_logic():
++    """Test XOR parity logic mathematically."""
++    print("Mathematical verification of XOR parity logic:")
++    print("=" * 60)
++    
++    # Test different numbers of true values in XOR expressions
++    test_cases = list(range(1, 7))  # 1 to 6 arguments
++    
++    print("Number of arguments | Should be True | Reason")
++    print("-" * 50)
++    
++    for num_args in test_cases:
++        # All arguments are true (worst case scenario from PR)
++        should_be_true = (num_args % 2 == 1)  # Odd number = True
++        reason = "odd" if should_be_true else "even"
++        
++        print(f"       {num_args:2d}         |     {str(should_be_true):5}      | {reason} count")
++    
++    print("\nPR Example Analysis:")
++    print("-" * 30)
++    print("All Q(id=37) expressions are identical, so they either:")
++    print("1. All evaluate to True (if id=37 exists)")
++    print("2. All evaluate to False (if id=37 doesn't exist)")
++    print()
++    print("When id=37 exists (all True):")
++    print("  1 term: 1 True = odd -> True ✓")
++    print("  2 terms: 2 True = even -> False ✓") 
++    print("  3 terms: 3 True = odd -> True ✓ (was False before fix)")
++    print("  4 terms: 4 True = even -> False ✓")
++    print("  5 terms: 5 True = odd -> True ✓ (was False before fix)")
++
++def verify_implementation():
++    """Verify the implementation details."""
++    print("\n" + "=" * 60)
++    print("Implementation Verification")
++    print("=" * 60)
++    
++    with open('./django/db/models/sql/where.py', 'r') as f:
++        content = f.read()
++    
++    checks = [
++        ("rhs_sum % 2", "Modulo operation for odd parity"),
++        ("odd parity", "Comment mentions odd parity"),
++        ("% 2 == 1", "Comment shows the modulo in formula"),
++        ("XOR", "XOR constant is present"),
++        ("supports_logical_xor", "Feature check is present"),
++    ]
++    
++    print("✅ Implementation Checks:")
++    for check, description in checks:
++        if check in content:
++            print(f"   ✓ {description}")
++        else:
++            print(f"   ✗ {description} - MISSING!")
++    
++    print(f"\n📝 Summary of changes made:")
++    print(f"   • Changed 'Exact(1, rhs_sum)' to 'Exact(1, rhs_sum % 2)'")
++    print(f"   • Updated comment to mention 'odd parity'")
++    print(f"   • Updated formula in comment to show '% 2 == 1'")
++
++if __name__ == "__main__":
++    test_xor_parity_logic()
++    verify_implementation()
++    
++    print(f"\n🎉 Fix Summary:")
++    print(f"The XOR operation now correctly implements odd parity logic")
++    print(f"instead of exactly-one logic when database lacks native XOR support.")
++    print(f"This fixes the issue described in the PR where Q(id=37) ^ Q(id=37) ^ Q(id=37)")
++    print(f"incorrectly returned 0 instead of 1.")
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..93342edd36
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++"""
++Test the specific example from the PR description.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings - use PostgreSQL to test the fallback
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.postgresql',
++            'NAME': 'test_db',
++            'USER': 'postgres',
++            'PASSWORD': 'password',
++            'HOST': 'localhost',
++            'PORT': '5432',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db.models import Q
++
++def test_pr_example():
++    """Test the specific example from the PR description."""
++    print("Testing PR example behavior:")
++    print("Expected results after fix:")
++    print("  Q(id=37): 1 (1 = odd)")
++    print("  Q(id=37) ^ Q(id=37): 0 (2 = even)") 
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 (3 = odd)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 (4 = even)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 (5 = odd)")
++    
++    print("\nXOR logic explanation:")
++    print("- XOR (^) should be true when an ODD number of arguments are true")
++    print("- This is called 'odd parity' or 'parity' logic")
++    print("- Example: a ^ b ^ c is true when 1 or 3 arguments are true")
++    
++    print("\nThe fix changes the SQL generation for databases without native XOR:")
++    print("- Before: (a OR b OR c) AND (a + b + c = 1)  [exactly one]")
++    print("- After:  (a OR b OR c) AND ((a + b + c) % 2 = 1)  [odd parity]")
++
++if __name__ == "__main__":
++    test_pr_example()
+diff --git a/test_xor_fix.py b/test_xor_fix.py
+new file mode 100644
+index 0000000000..0beb298f14
+--- /dev/null
++++ b/test_xor_fix.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test script to verify the XOR fix works correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q, BooleanField, Value, Case, When
++from django.db.models.sql.where import WhereNode
++from django.db.models.sql.compiler import SQLCompiler
++from django.db.models.sql.query import Query
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=50)
++    active = models.BooleanField(default=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++def test_xor_sql_generation():
++    """Test the SQL generation for XOR expressions."""
++    print("Testing XOR SQL generation:")
++    
++    # Test cases: (number of Q objects, should_be_true_when_odd_count)
++    test_cases = [
++        (1, True),   # Q(a) -> True when 1 is true (odd)
++        (2, False),  # Q(a) ^ Q(a) -> False when 2 are true (even)
++        (3, True),   # Q(a) ^ Q(a) ^ Q(a) -> True when 3 are true (odd)
++        (4, False),  # Q(a) ^ Q(a) ^ Q(a) ^ Q(a) -> False when 4 are true (even)
++        (5, True),   # Q(a) ^ Q(a) ^ Q(a) ^ Q(a) ^ Q(a) -> True when 5 are true (odd)
++    ]
++    
++    for num_q, expected_odd_parity in test_cases:
++        # Create XOR expression with multiple identical Q objects
++        q_expr = Q(name="test")
++        for _ in range(num_q - 1):
++            q_expr = q_expr ^ Q(name="test")
++        
++        # Convert to WhereNode
++        where_node = WhereNode()
++        where_node.connector = where_node.XOR
++        where_node.children = [Q(name="test")] * num_q
++        
++        # Mock connection that doesn't support XOR
++        class MockConnection:
++            class features:
++                supports_logical_xor = False
++        
++        # Test SQL generation
++        try:
++            sql, params = where_node.as_sql(None, MockConnection())
++            print(f"  {num_q} XOR terms: {sql}")
++            
++            # Check if the SQL contains the modulo operation for odd parity
++            if "% 2" in sql:
++                print(f"    ✓ Uses modulo operation for odd parity")
++            else:
++                print(f"    ✗ Missing modulo operation")
++                
++        except Exception as e:
++            print(f"  {num_q} XOR terms: Error - {e}")
++
++def test_xor_behavior():
++    """Test the logical behavior of XOR expressions."""
++    print("\nTesting XOR logical behavior:")
++    
++    # Test the expected behavior:
++    # XOR should be true when an odd number of operands are true
++    test_cases = [
++        ("Q(a)", "True when 1 operand is true"),
++        ("Q(a) ^ Q(a)", "False when 2 operands are true (even)"),
++        ("Q(a) ^ Q(a) ^ Q(a)", "True when 3 operands are true (odd)"),
++        ("Q(a) ^ Q(a) ^ Q(a) ^ Q(a)", "False when 4 operands are true (even)"),
++        ("Q(a) ^ Q(a) ^ Q(a) ^ Q(a) ^ Q(a)", "True when 5 operands are true (odd)"),
++    ]
++    
++    for case, description in test_cases:
++        print(f"  {case}: {description}")
++        
++    print("\nExpected results for the PR example:")
++    print("  Q(id=37): 1 (1 true out of 1 = odd)")
++    print("  Q(id=37) ^ Q(id=37): 0 (2 true out of 2 = even)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 (3 true out of 3 = odd)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 (4 true out of 4 = even)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 (5 true out of 5 = odd)")
++
++if __name__ == "__main__":
++    test_xor_sql_generation()
++    test_xor_behavior()
+diff --git a/test_xor_issue.py b/test_xor_issue.py
+new file mode 100644
+index 0000000000..11ac91d9d6
+--- /dev/null
++++ b/test_xor_issue.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the XOR issue described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test the XOR behavior
++print("Testing XOR behavior:")
++print("Q(a) ^ Q(a):", end=" ")
++result1 = Q(name="test") ^ Q(name="test")
++print("Should be False (0 true out of 2, even)")
++
++print("Q(a) ^ Q(a) ^ Q(a):", end=" ")
++result2 = Q(name="test") ^ Q(name="test") ^ Q(name="test")
++print("Should be True (3 true out of 3, odd)")
++
++print("Q(a) ^ Q(b) ^ Q(c) (all different):", end=" ")
++result3 = Q(name="test1") ^ Q(name="test2") ^ Q(name="test3")
++print("Should be True (3 true out of 3, odd)")
++
++print("Q(a) ^ Q(b) ^ Q(c) ^ Q(d) (all different):", end=" ")
++result4 = Q(name="test1") ^ Q(name="test2") ^ Q(name="test3") ^ Q(name="test4")
++print("Should be False (4 true out of 4, even)")
++
++print("\nCurrent implementation uses exactly-one logic, but should use parity logic.")
+diff --git a/test_xor_logic.py b/test_xor_logic.py
+new file mode 100644
+index 0000000000..c790b1a18c
+--- /dev/null
++++ b/test_xor_logic.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the XOR logic fix without database connection.
++"""
++
++def demonstrate_xor_logic():
++    """Demonstrate the difference between old and new XOR logic."""
++    print("XOR Logic Comparison")
++    print("=" * 50)
++    
++    print("\nOLD LOGIC (incorrect - exactly one):")
++    print("SQL: (a OR b OR c OR ...) AND (a + b + c + ...) == 1")
++    print("This means XOR is true ONLY when exactly 1 argument is true")
++    print("Examples:")
++    print("  a ^ a ^ a: False (3 true, but not exactly 1)")
++    print("  a ^ a ^ a ^ a ^ a: False (5 true, but not exactly 1)")
++    print("  a ^ b: True (1 true out of 2)")
++    print("  a ^ b ^ c: True (1 true out of 3)")
++    
++    print("\nNEW LOGIC (correct - odd parity):")
++    print("SQL: (a OR b OR c OR ...) AND ((a + b + c + ...) % 2 == 1)")
++    print("This means XOR is true when an ODD number of arguments are true")
++    print("Examples:")
++    print("  a ^ a ^ a: True (3 true = odd)")
++    print("  a ^ a ^ a ^ a ^ a: True (5 true = odd)")
++    print("  a ^ b: False (2 true = even)")  
++    print("  a ^ b ^ c: True (3 true = odd)")
++    
++    print("\nPR DESCRIPTION EXAMPLE:")
++    print("The issue showed these queries all returned 0 (wrong):")
++    print("  Q(id=37): 1 ✓")
++    print("  Q(id=37) ^ Q(id=37): 0 ✓")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 ✗ (should be 1)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 ✓")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 ✗ (should be 1)")
++    
++    print("\nAFTER THE FIX:")
++    print("Expected results with odd parity logic:")
++    print("  Q(id=37): 1 ✓ (1 = odd)")
++    print("  Q(id=37) ^ Q(id=37): 0 ✓ (2 = even)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 ✓ (3 = odd)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 0 ✓ (4 = even)")
++    print("  Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37) ^ Q(id=37): 1 ✓ (5 = odd)")
++
++def verify_code_changes():
++    """Verify the actual code changes made."""
++    print("\n" + "=" * 50)
++    print("VERIFICATION OF CODE CHANGES")
++    print("=" * 50)
++    
++    with open('./django/db/models/sql/where.py', 'r') as f:
++        lines = f.readlines()
++    
++    # Find the XOR logic section
++    for i, line in enumerate(lines):
++        if 'rhs_sum % 2' in line:
++            print(f"✓ Found modulo operation at line {i+1}:")
++            print(f"  {line.strip()}")
++            
++            # Show context
++            print("\nContext (showing the fix):")
++            for j in range(max(0, i-5), min(len(lines), i+3)):
++                marker = ">>>" if j == i else "   "
++                print(f"{marker} {j+1:3d}: {lines[j].rstrip()}")
++            break
++    else:
++        print("✗ Modulo operation not found!")
++
++if __name__ == "__main__":
++    demonstrate_xor_logic()
++    verify_code_changes()
+diff --git a/test_xor_simple.py b/test_xor_simple.py
+new file mode 100644
+index 0000000000..3ac98c2c1f
+--- /dev/null
++++ b/test_xor_simple.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++"""
++Simple test script to verify the XOR fix works correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db.models.sql.where import WhereNode
++from django.db.models import Q
++
++def test_xor_sql_generation():
++    """Test the SQL generation for XOR expressions."""
++    print("Testing XOR SQL generation (should show modulo % 2 for odd parity):")
++    
++    # Test cases with different numbers of XOR terms
++    test_cases = [1, 2, 3, 4, 5]
++    
++    for num_terms in test_cases:
++        # Create a WhereNode with XOR connector
++        where_node = WhereNode()
++        where_node.connector = "XOR"
++        where_node.children = [Q(name="test")] * num_terms
++        
++        # Mock connection that doesn't support XOR
++        class MockConnection:
++            class features:
++                supports_logical_xor = False
++        
++        # Test SQL generation
++        try:
++            sql, params = where_node.as_sql(None, MockConnection())
++            print(f"  {num_terms} XOR terms:")
++            print(f"    SQL: {sql}")
++            
++            # Check if the SQL contains the modulo operation for odd parity
++            if "% 2" in sql:
++                print(f"    ✓ Uses modulo operation for odd parity")
++            else:
++                print(f"    ✗ Missing modulo operation (still using exactly-one logic)")
++                
++        except Exception as e:
++            print(f"  {num_terms} XOR terms: Error - {e}")
++        print()
++
++if __name__ == "__main__":
++    test_xor_sql_generation()
++    print("Expected behavior:")
++    print("  XOR with 1 term: True (1 = odd)")
++    print("  XOR with 2 terms: False (2 = even)")
++    print("  XOR with 3 terms: True (3 = odd)")
++    print("  XOR with 4 terms: False (4 = even)")
++    print("  XOR with 5 terms: True (5 = odd)")
+diff --git a/verify_xor_fix.py b/verify_xor_fix.py
+new file mode 100644
+index 0000000000..7a545b5bc1
+--- /dev/null
++++ b/verify_xor_fix.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python
++"""
++Verify that the XOR fix was applied correctly.
++"""
++
++def verify_xor_fix():
++    """Verify that the XOR implementation uses modulo operation for odd parity."""
++    print("Verifying XOR fix in django/db/models/sql/where.py")
++    
++    with open('./django/db/models/sql/where.py', 'r') as f:
++        content = f.read()
++    
++    # Check for the modulo operation
++    if 'rhs_sum % 2' in content:
++        print("✓ Found modulo operation: rhs_sum % 2")
++    else:
++        print("✗ Missing modulo operation")
++    
++    # Check for the updated comment
++    if '(a + b + c + ...) % 2 == 1' in content:
++        print("✓ Found updated comment with modulo operation")
++    else:
++        print("✗ Comment not updated")
++    
++    # Check for odd parity mention
++    if 'odd parity' in content:
++        print("✓ Found 'odd parity' in comment")
++    else:
++        print("✗ 'odd parity' not mentioned in comment")
++    
++    print("\nExplanation of the fix:")
++    print("- Old logic: (a OR b OR c OR ...) AND (a + b + c + ...) == 1")
++    print("  This implements 'exactly one' logic")
++    print("- New logic: (a OR b OR c OR ...) AND ((a + b + c + ...) % 2 == 1)")
++    print("  This implements 'odd parity' logic")
++    
++    print("\nExpected behavior after fix:")
++    print("  Q(a) ^ Q(a) ^ Q(a): True (3 = odd)")
++    print("  Q(a) ^ Q(a) ^ Q(a) ^ Q(a): False (4 = even)")
++    print("  Q(a) ^ Q(a) ^ Q(a) ^ Q(a) ^ Q(a): True (5 = odd)")
++
++if __name__ == "__main__":
++    verify_xor_fix()

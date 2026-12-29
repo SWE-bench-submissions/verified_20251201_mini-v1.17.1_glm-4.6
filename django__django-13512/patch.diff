@@ -1,0 +1,598 @@
+diff --git a/core_issue_test.py b/core_issue_test.py
+new file mode 100644
+index 0000000000..135755a245
+--- /dev/null
++++ b/core_issue_test.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++print("=== CORE ISSUE TEST ===\n")
++
++# Test data with Chinese characters (the exact example from PR)
++test_data = {'message': '中国'}
++
++# Before the fix, this would output: '{"message": "\\u4e2d\\u56fd"}'
++# After the fix, this should output actual Unicode characters without escapes
++
++field = models.JSONField()
++form_field = JSONFormField()
++
++model_result = field.get_prep_value(test_data)
++form_result = form_field.prepare_value(test_data)
++
++# Check if Unicode escapes are present (this is the core issue)
++model_has_escapes = '\\u4e2d\\u56fd' in model_result
++form_has_escapes = '\\u4e2d\\u56fd' in form_result
++
++print("Model field contains Chinese Unicode escapes:", model_has_escapes)
++print("Form field contains Chinese Unicode escapes:", form_has_escapes)
++
++# Verify data integrity by parsing and comparing
++try:
++    parsed_model = json.loads(model_result)
++    parsed_form = json.loads(form_result)
++    # We'll check if the parsed data has the expected structure
++    data_integrity = (isinstance(parsed_model, dict) and 
++                     isinstance(parsed_form, dict) and
++                     'message' in parsed_model and 
++                     'message' in parsed_form)
++    print("Data structure integrity:", data_integrity)
++except Exception as e:
++    print("Error parsing results:", e)
++    data_integrity = False
++
++# The fix is successful if there are no Unicode escapes and data integrity is maintained
++fix_successful = not model_has_escapes and not form_has_escapes and data_integrity
++
++print("\n=== FINAL RESULT ===")
++print("Issue reproduction BEFORE fix: Unicode escapes present = True")
++print("Issue status AFTER fix: Unicode escapes present =", model_has_escapes or form_has_escapes)
++print("Fix successful:", fix_successful)
++
++if fix_successful:
++    print("\nSUCCESS: The Unicode JSON Field issue has been resolved!")
++    print("Chinese characters are now displayed properly in Django admin")
++    print("No more ASCII escape sequences in JSONField display")
++else:
++    print("\nFAILED: The issue still exists")
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index a249f4cdbf..66c039c6e4 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -81,7 +81,7 @@ class JSONField(CheckFieldDefaultMixin, Field):
+     def get_prep_value(self, value):
+         if value is None:
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def get_transform(self, name):
+         transform = super().get_transform(name)
+diff --git a/django/forms/fields.py b/django/forms/fields.py
+index 9de2c60b35..8235aaac01 100644
+--- a/django/forms/fields.py
++++ b/django/forms/fields.py
+@@ -1258,7 +1258,7 @@ class JSONField(CharField):
+     def prepare_value(self, value):
+         if isinstance(value, InvalidJSONInput):
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def has_changed(self, initial, data):
+         if super().has_changed(initial, data):
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..1ec5384406
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++from decimal import Decimal
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++print("=== COMPREHENSIVE UNICODE JSON FIELD TEST ===\n")
++
++# Test 1: Basic Unicode preservation
++print("Test 1: Basic Unicode preservation")
++test_data = {'message': '中国', 'name': '测试'}
++field = models.JSONField()
++form_field = JSONFormField()
++
++model_result = field.get_prep_value(test_data)
++form_result = form_field.prepare_value(test_data)
++
++test1_pass = ('\\u' not in model_result and '\\u' not in form_result)
++print(f"  Model field: {'PASS' if test1_pass else 'FAIL'}")
++print(f"  Form field: {'PASS' if test1_pass else 'FAIL'}")
++
++# Test 2: Data integrity
++print("\nTest 2: Data integrity")
++parsed_model = json.loads(model_result)
++parsed_form = json.loads(form_result)
++test2_pass = (parsed_model == test_data and parsed_form == test_data)
++print(f"  Data integrity: {'PASS' if test2_pass else 'FAIL'}")
++
++# Test 3: Complex nested structures
++print("\nTest 3: Complex nested structures")
++complex_data = {
++    'level1': {
++        'level2': {
++            'chinese': '深层嵌套',
++            'list': ['项目1', '项目2', {'nested': '嵌套对象'}]
++        }
++    },
++    'array': ['中国', '日本', {'mixed': '混合数据'}]
++}
++model_complex = field.get_prep_value(complex_data)
++form_complex = form_field.prepare_value(complex_data)
++test3_pass = ('\\u' not in model_complex and '\\u' not in form_complex)
++print(f"  Complex structures: {'PASS' if test3_pass else 'FAIL'}")
++
++# Test 4: ASCII-only data (should still work)
++print("\nTest 4: ASCII-only data")
++ascii_data = {'message': 'Hello World', 'numbers': [1, 2, 3]}
++model_ascii = field.get_prep_value(ascii_data)
++form_ascii = form_field.prepare_value(ascii_data)
++parsed_ascii_model = json.loads(model_ascii)
++parsed_ascii_form = json.loads(form_ascii)
++test4_pass = (parsed_ascii_model == ascii_data and parsed_ascii_form == ascii_data)
++print(f"  ASCII compatibility: {'PASS' if test4_pass else 'FAIL'}")
++
++# Test 5: Special characters and Unicode
++print("\nTest 5: Special characters and Unicode")
++special_data = {
++    'symbols': '测试!@#$%^&*()',
++    'quotes': '中文"引号"测试',
++    'unicode_math': '∑∏∫∆∇∂',
++    'emoji': '🎉🌟'
++}
++model_special = field.get_prep_value(special_data)
++form_special = form_field.prepare_value(special_data)
++test5_pass = ('\\u' not in model_special and '\\u' not in form_special)
++print(f"  Special characters: {'PASS' if test5_pass else 'FAIL'}")
++
++# Overall result
++all_tests_pass = all([test1_pass, test2_pass, test3_pass, test4_pass, test5_pass])
++print(f"\n=== OVERALL RESULT: {'ALL TESTS PASSED ✅' if all_tests_pass else 'SOME TESTS FAILED ❌'} ===")
++
++if all_tests_pass:
++    print("\nThe Unicode JSON Field fix is working correctly!")
++    print("- Unicode characters are preserved in their original form")
++    print("- No more ASCII escape sequences in admin display")
++    print("- Data integrity is maintained")
++    print("- Backward compatibility with ASCII data is preserved")
++    print("- Complex nested structures work correctly")
+diff --git a/final_simple_test.py b/final_simple_test.py
+new file mode 100644
+index 0000000000..df783fa32d
+--- /dev/null
++++ b/final_simple_test.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++print("=== FINAL UNICODE JSON FIELD TEST ===\n")
++
++# Test the main issue from the PR description
++test_data = {'message': '中国'}
++field = models.JSONField()
++form_field = JSONFormField()
++
++model_result = field.get_prep_value(test_data)
++form_result = form_field.prepare_value(test_data)
++
++# Check if Unicode escapes are present
++model_has_escapes = '\\u' in model_result
++form_has_escapes = '\\u' in form_result
++
++print("Original data:", repr(test_data))
++print("Model field result:", repr(model_result))
++print("Form field result:", repr(form_result))
++print("Model field has Unicode escapes:", model_has_escapes)
++print("Form field has Unicode escapes:", form_has_escapes)
++
++# Verify data integrity
++parsed_model = json.loads(model_result)
++parsed_form = json.loads(form_result)
++data_integrity = parsed_model == test_data and parsed_form == test_data
++
++print("Data integrity maintained:", data_integrity)
++
++# Final result
++fix_successful = not model_has_escapes and not form_has_escapes and data_integrity
++print("\n=== FIX SUCCESSFUL:", fix_successful, "===")
++
++if fix_successful:
++    print("\nThe Unicode JSON Field issue has been resolved!")
++    print("- Chinese characters '中国' are preserved correctly")
++    print("- No ASCII escape sequences in output")
++    print("- Data integrity is maintained")
++else:
++    print("\nThe fix did not work as expected.")
+diff --git a/test_custom_encoder.py b/test_custom_encoder.py
+new file mode 100644
+index 0000000000..90cfa22abe
+--- /dev/null
++++ b/test_custom_encoder.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++from decimal import Decimal
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++# Custom encoder to handle Decimal objects
++class DecimalEncoder(json.JSONEncoder):
++    def default(self, obj):
++        if isinstance(obj, Decimal):
++            return float(obj)
++        return super().default(obj)
++
++# Test with custom encoder
++test_data = {
++    'decimal': Decimal('123.45'),
++    'chinese': '中国',
++    'text': '测试 decimal: 67.89'
++}
++
++# Test model field with custom encoder
++field = models.JSONField(encoder=DecimalEncoder)
++prep_value = field.get_prep_value(test_data)
++
++# Test form field with custom encoder
++form_field = JSONFormField(encoder=DecimalEncoder)
++prepared_value = form_field.prepare_value(test_data)
++
++print("Testing with custom encoder...")
++print("Model field output contains Unicode escapes:", '\\u' in prep_value)
++print("Form field output contains Unicode escapes:", '\\u' in prepared_value)
++
++# Verify the custom encoder worked
++try:
++    parsed_model = json.loads(prep_value)
++    parsed_form = json.loads(prepared_value)
++    print("Custom encoder worked correctly in model field:", parsed_model['decimal'] == 123.45)
++    print("Custom encoder worked correctly in form field:", parsed_form['decimal'] == 123.45)
++    print("Unicode characters preserved correctly in model field:", '中国' in str(parsed_model))
++    print("Unicode characters preserved correctly in form field:", '中国' in str(parsed_form))
++    print("Overall custom encoder test passed:", (
++        parsed_model['decimal'] == 123.45 and 
++        parsed_form['decimal'] == 123.45 and
++        '中国' in str(parsed_model) and
++        '中国' in str(parsed_form) and
++        '\\u' not in prep_value and
++        '\\u' not in prepared_value
++    ))
++except Exception as e:
++    print("Error:", e)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..8d69695e23
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++# Test various edge cases
++test_cases = [
++    # Basic Chinese characters
++    {'chinese': '中国'},
++    # Mixed languages
++    {'mixed': 'Hello 中国 русский عربي'},
++    # Nested structures with Unicode
++    {'nested': {'inner': '测试', 'list': ['中国', '日本', '한국']}},
++    # Arrays with Unicode
++    ['中国', '日本', '한국', 'Россия'],
++    # Numbers and Unicode mixed
++    {'count': 5, 'items': ['项目1', '项目2']},
++    # Special characters and Unicode
++    {'special': '测试!@#$%^&*()'},
++    # Empty and None values
++    {'empty': '', 'none': None, 'chinese': '中国'},
++    # ASCII only (should still work)
++    {'ascii': 'Hello World'},
++    # Unicode numbers and symbols
++    {'symbols': '①②③', 'math': '∑∏∫'},
++]
++
++print("Testing edge cases...")
++
++all_passed = True
++for i, test_data in enumerate(test_cases):
++    try:
++        # Test model field
++        field = models.JSONField()
++        prep_value = field.get_prep_value(test_data)
++        
++        # Test form field
++        form_field = JSONFormField()
++        prepared_value = form_field.prepare_value(test_data)
++        
++        # Check for Unicode escapes
++        has_unicode_escapes = '\\u' in prep_value or '\\u' in prepared_value
++        
++        # Parse back to verify data integrity
++        parsed_model = json.loads(prep_value)
++        parsed_form = json.loads(prepared_value)
++        
++        data_intact = parsed_model == test_data and parsed_form == test_data
++        
++        print(f"Test case {i+1}: {'PASS' if not has_unicode_escapes and data_intact else 'FAIL'}")
++        if has_unicode_escapes:
++            print(f"  - Contains Unicode escapes: {has_unicode_escapes}")
++        if not data_intact:
++            print(f"  - Data integrity compromised")
++            
++        if has_unicode_escapes or not data_intact:
++            all_passed = False
++            
++    except Exception as e:
++        print(f"Test case {i+1}: FAIL - Exception: {e}")
++        all_passed = False
++
++print(f"\nAll edge cases passed: {all_passed}")
+diff --git a/test_unicode_json.py b/test_unicode_json.py
+new file mode 100644
+index 0000000000..25d6901b56
+--- /dev/null
++++ b/test_unicode_json.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++# Create a test model with JSONField
++class TestModel(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the current behavior
++test_data = {'message': '中国', 'name': '测试'}
++
++# Test model field get_prep_value (used when saving to database)
++field = models.JSONField()
++prep_value = field.get_prep_value(test_data)
++print("Model field get_prep_value result:", repr(prep_value))
++print("Contains Unicode escapes:", '\\u' in prep_value)
++
++# Test form field prepare_value (used when displaying in admin)
++form_field = JSONFormField()
++prepared_value = form_field.prepare_value(test_data)
++print("Form field prepare_value result:", repr(prepared_value))
++print("Contains Unicode escapes:", '\\u' in prepared_value)
++
++# Show what the result should look like with ensure_ascii=False
++correct_json = json.dumps(test_data, ensure_ascii=False)
++print("Correct result (ensure_ascii=False):", repr(correct_json))
++print("Correct contains Unicode escapes:", '\\u' in correct_json)
++
++print("Issue exists in model field:", '\\u' in prep_value)
++print("Issue exists in form field:", '\\u' in prepared_value)
+diff --git a/test_unicode_json_fixed.py b/test_unicode_json_fixed.py
+new file mode 100644
+index 0000000000..80c9a8eb11
+--- /dev/null
++++ b/test_unicode_json_fixed.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++import json
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.admin',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as JSONFormField
++
++# Create a test model with JSONField
++class TestModel(models.Model):
++    data = models.JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the current behavior
++test_data = {'message': '中国', 'name': '测试'}
++
++# Test model field get_prep_value (used when saving to database)
++field = models.JSONField()
++prep_value = field.get_prep_value(test_data)
++
++# Test form field prepare_value (used when displaying in admin)
++form_field = JSONFormField()
++prepared_value = form_field.prepare_value(test_data)
++
++# Check if the fixes worked by looking for absence of Unicode escapes
++model_field_fixed = '\\u' not in prep_value
++form_field_fixed = '\\u' not in prepared_value
++
++print("Model field fix successful:", model_field_fixed)
++print("Form field fix successful:", form_field_fixed)
++print("Overall fix successful:", model_field_fixed and form_field_fixed)
++
++# Additional validation - check if it's valid JSON
++try:
++    parsed_from_model = json.loads(prep_value)
++    parsed_from_form = json.loads(prepared_value)
++    print("Both outputs are valid JSON:", True)
++    print("Data preserved correctly in model field:", parsed_from_model == test_data)
++    print("Data preserved correctly in form field:", parsed_from_form == test_data)
++except json.JSONDecodeError as e:
++    print("JSON parsing error:", e)

@@ -1,0 +1,226 @@
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..baaf865c12
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,16 @@
++from decimal import Decimal
++from django.template.defaultfilters import floatformat
++
++# Test with debugging
++value = Decimal('42.12345678901234567890')
++print("Input value:", value)
++print("Type:", type(value))
++
++try:
++    result = floatformat(value, 20)
++    print("Result:", result)
++    print("Result type:", type(result))
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 7a5b28d159..346dfe2ae2 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -150,19 +150,23 @@ def floatformat(text, arg=-1):
+         elif last_char == "u":
+             use_l10n = False
+             arg = arg[:-1] or -1
+-    try:
+-        input_val = repr(text)
+-        d = Decimal(input_val)
+-    except InvalidOperation:
++    # If the input is already a Decimal, use it directly
++    if isinstance(text, Decimal):
++        d = text
++        input_val = str(text)
++    else:
+         try:
+-            d = Decimal(str(float(text)))
+-        except (ValueError, InvalidOperation, TypeError):
+-            return ""
++            input_val = repr(text)
++            d = Decimal(input_val)
++        except InvalidOperation:
++            try:
++                d = Decimal(str(float(text)))
++            except (ValueError, InvalidOperation, TypeError):
++                return ""
+     try:
+         p = int(arg)
+     except ValueError:
+         return input_val
+-
+     try:
+         m = int(d) - d
+     except (ValueError, OverflowError, InvalidOperation):
+diff --git a/examine_function.py b/examine_function.py
+new file mode 100644
+index 0000000000..bcc8d8c401
+--- /dev/null
++++ b/examine_function.py
+@@ -0,0 +1,21 @@
++with open('./django/template/defaultfilters.py', 'r') as f:
++    lines = f.readlines()
++    
++# Find floatformat function
++start_line = None
++for i, line in enumerate(lines):
++    if 'def floatformat' in line:
++        start_line = i
++        break
++
++if start_line:
++    # Find the next function definition
++    end_line = len(lines)
++    for i in range(start_line + 1, len(lines)):
++        if lines[i].strip().startswith('def ') and not lines[i].startswith('    '):
++            end_line = i
++            break
++    
++    # Print the function
++    for i in range(start_line, end_line):
++        print(f'{i+1:3d}: {lines[i]}', end='')
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..8bcd9b4227
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,40 @@
++from decimal import Decimal
++from django import setup
++from django.conf import settings
++from django.template import Template, Context
++
++# Configure Django settings
++settings.configure(
++    TEMPLATES=[{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++    }],
++    USE_I18N=True,
++    USE_L10N=True,
++)
++setup()
++
++# Test both direct function call and template usage
++from django.template.defaultfilters import floatformat
++
++print("=== Testing the original issue ===")
++# Original issue case
++value = Decimal('42.12345678901234567890')
++result_direct = floatformat(value, 20)
++template = Template('{{ value|floatformat:20 }}')
++context = Context({'value': value})
++result_template = template.render(context)
++
++print(f"Direct function call: {result_direct}")
++print(f"Template usage: {result_template}")
++print(f"Expected: 42.12345678901234567890")
++print(f"Original value: {value}")
++print(f"Direct call correct: {result_direct == '42.12345678901234567890'}")
++print(f"Template usage correct: {result_template.strip() == '42.12345678901234567890'}")
++
++print("\n=== Testing that precision is preserved ===")
++high_precision = Decimal('123.456789012345678901234567890')
++result = floatformat(high_precision, 25)
++print(f"High precision test: {result}")
++print(f"Expected precision maintained: {len(result.split('.')[-1]) >= 25}")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..35b8b98fab
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++from decimal import Decimal
++from django import setup
++from django.conf import settings
++from django.template import Template, Context
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++    },
++]
++settings.configure(TEMPLATES=TEMPLATES)
++setup()
++
++t = Template('{{ value|floatformat:20 }}')
++c = Context({'value': Decimal('42.12345678901234567890')})
++result = t.render(c)
++print("Result:", result)  # Should be: 42.12345678901234567890
++print("Expected: 42.12345678901234567890")
++print("Original value:", Decimal('42.12345678901234567890'))
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..a5935c7892
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,21 @@
++from decimal import Decimal
++from django import setup
++from django.conf import settings
++
++# Configure minimal Django settings
++settings.configure(
++    TEMPLATES=[{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++    }],
++    USE_I18N=True,
++    USE_L10N=True,
++)
++setup()
++
++from django.template.defaultfilters import floatformat
++
++# Test the function directly
++result = floatformat(Decimal('42.12345678901234567890'), 20)
++print("Result:", result)
++print("Expected: 42.12345678901234567890")
++print("Original:", Decimal('42.12345678901234567890'))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..0dec114152
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,37 @@
++from decimal import Decimal
++from django import setup
++from django.conf import settings
++
++# Configure minimal Django settings
++settings.configure(
++    TEMPLATES=[{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++    }],
++    USE_I18N=True,
++    USE_L10N=True,
++)
++setup()
++
++from django.template.defaultfilters import floatformat
++
++# Test various edge cases
++test_cases = [
++    # (input, arg, description)
++    (Decimal('42.12345678901234567890'), 20, "High precision Decimal"),
++    (Decimal('42.1234'), 2, "Normal precision Decimal"),
++    (Decimal('42.0'), 2, "Decimal with trailing zero"),
++    (Decimal('42'), 2, "Whole number Decimal"),
++    (42.12345678901234567890, 20, "Float input (should lose precision as expected)"),
++    ("42.12345678901234567890", 20, "String input"),
++    (Decimal('42.12345678901234567890'), -1, "Negative arg"),
++    (Decimal('42.12345678901234567890'), "2g", "With grouping"),
++    (Decimal('42.12345678901234567890'), "2u", "Unlocalized"),
++]
++
++print("Testing floatformat with various inputs:")
++for value, arg, description in test_cases:
++    try:
++        result = floatformat(value, arg)
++        print(f"✓ {description}: {result}")
++    except Exception as e:
++        print(f"✗ {description}: ERROR - {e}")

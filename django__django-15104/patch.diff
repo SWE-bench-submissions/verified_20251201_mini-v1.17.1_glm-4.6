@@ -1,0 +1,298 @@
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 97977d72ef..8b938d1ea3 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -96,7 +96,7 @@ class MigrationAutodetector:
+         for name, field in sorted(fields.items()):
+             deconstruction = self.deep_deconstruct(field)
+             if field.remote_field and field.remote_field.model:
+-                del deconstruction[2]['to']
++                deconstruction[2].pop("to", None)
+             fields_def.append(deconstruction)
+         return fields_def
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b5d15ae36c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKField(models.ForeignKey):
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++def test_issue():
++    before = ProjectState()
++    before.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++    
++    after = ProjectState()
++    after.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++    after.add_model(ModelState("testapp", "TestModel", [
++        ("id", models.AutoField(primary_key=True)),
++        ("custom", CustomFKField(on_delete=models.CASCADE))
++    ]))
++    
++    try:
++        changes = MigrationAutodetector(before, after)._detect_changes()
++        print("SUCCESS: No KeyError occurred")
++        return True
++    except KeyError as e:
++        print(f"ERROR: KeyError occurred: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == "__main__":
++    test_issue()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..977ba1d87e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,77 @@
++from django.test import TestCase
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKFieldWithoutTo(models.ForeignKey):
++    """Custom FK that removes 'to' from deconstruct (the problematic case)."""
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++class CustomFKFieldWithTo(models.ForeignKey):
++    """Custom FK that keeps 'to' in deconstruct (the normal case)."""
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++
++class AutodetectorComprehensiveTest(TestCase):
++    def test_custom_fk_without_to_in_deconstruct(self):
++        """Test that autodetector handles custom FK fields that remove 'to' from deconstruct."""
++        before = ProjectState()
++        before.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        
++        after = ProjectState()
++        after.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        after.add_model(ModelState("testapp", "TestModelWithoutTo", [
++            ("id", models.AutoField(primary_key=True)),
++            ("custom", CustomFKFieldWithoutTo(on_delete=models.CASCADE))
++        ]))
++        after.add_model(ModelState("testapp", "TestModelWithTo", [
++            ("id", models.AutoField(primary_key=True)),
++            ("custom", CustomFKFieldWithTo(on_delete=models.CASCADE))
++        ]))
++        
++        # This should not raise a KeyError anymore
++        try:
++            changes = MigrationAutodetector(before, after)._detect_changes()
++            success = True
++        except KeyError:
++            success = False
++        
++        self.assertTrue(success, "KeyError should not occur when processing custom FK fields")
++        
++        # Verify that changes were detected
++        self.assertIn('testapp', changes)
++        self.assertEqual(len(changes['testapp']), 2)  # Two new models
++
++if __name__ == "__main__":
++    import django
++    from django.conf import settings
++    from django.test.utils import get_runner
++    
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            SECRET_KEY='test-secret-key',
++        )
++        django.setup()
++    
++    TestRunner = get_runner(settings)
++    test_runner = TestRunner(verbosity=2, interactive=False)
++    test_runner.run_tests(['test_comprehensive.AutodetectorComprehensiveTest'])
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..b48040be4d
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,80 @@
++from django.test import TestCase
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKFieldWithoutTo(models.ForeignKey):
++    """Custom FK that removes 'to' from deconstruct (the problematic case)."""
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++class AutodetectorFinalTest(TestCase):
++    def test_custom_fk_without_to_in_deconstruct(self):
++        """Test that autodetector handles custom FK fields that remove 'to' from deconstruct."""
++        before = ProjectState()
++        before.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        
++        after = ProjectState()
++        after.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        after.add_model(ModelState("testapp", "TestModel", [
++            ("id", models.AutoField(primary_key=True)),
++            ("custom", CustomFKFieldWithoutTo(on_delete=models.CASCADE))
++        ]))
++        
++        # This should not raise a KeyError anymore
++        try:
++            changes = MigrationAutodetector(before, after)._detect_changes()
++            success = True
++            error_msg = None
++        except KeyError as e:
++            success = False
++            error_msg = str(e)
++        
++        self.assertTrue(success, f"KeyError should not occur when processing custom FK fields. Got: {error_msg}")
++        
++        # Verify that changes were detected
++        self.assertIn('testapp', changes)
++        self.assertGreaterEqual(len(changes['testapp']), 1)  # At least one migration
++        
++        # Verify the migration contains our new model
++        migrations = changes['testapp']
++        found_model = False
++        for migration in migrations:
++            for operation in migration.operations:
++                if hasattr(operation, 'name') and operation.name == 'TestModel':
++                    found_model = True
++                    break
++        
++        self.assertTrue(found_model, "TestModel should be found in the generated migrations")
++
++if __name__ == "__main__":
++    import django
++    from django.conf import settings
++    from django.test.utils import get_runner
++    
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            SECRET_KEY='test-secret-key',
++        )
++        django.setup()
++    
++    TestRunner = get_runner(settings)
++    test_runner = TestRunner(verbosity=2, interactive=False)
++    test_runner.run_tests(['test_final.AutodetectorFinalTest'])
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b1e1ca092f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,67 @@
++from django.test import TestCase
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKField(models.ForeignKey):
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++class AutodetectorCustomFKTest(TestCase):
++    def test_custom_fk_without_to_in_deconstruct(self):
++        """Test that autodetector handles custom FK fields that remove 'to' from deconstruct."""
++        before = ProjectState()
++        before.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        
++        after = ProjectState()
++        after.add_model(ModelState("testapp", "HardcodedModel", [("id", models.AutoField(primary_key=True))]))
++        after.add_model(ModelState("testapp", "TestModel", [
++            ("id", models.AutoField(primary_key=True)),
++            ("custom", CustomFKField(on_delete=models.CASCADE))
++        ]))
++        
++        # This should not raise a KeyError anymore
++        # The main goal is to verify that the method completes successfully
++        try:
++            changes = MigrationAutodetector(before, after)._detect_changes()
++            success = True
++        except KeyError:
++            success = False
++        
++        self.assertTrue(success, "KeyError should not occur when processing custom FK fields")
++        
++        # Verify that changes were detected
++        self.assertIn('testapp', changes)
++        self.assertEqual(len(changes['testapp']), 1)
++
++if __name__ == "__main__":
++    import django
++    from django.conf import settings
++    from django.test.utils import get_runner
++    
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            SECRET_KEY='test-secret-key',
++        )
++        django.setup()
++    
++    TestRunner = get_runner(settings)
++    test_runner = TestRunner(verbosity=2, interactive=False)
++    test_runner.run_tests(['test_fix.AutodetectorCustomFKTest'])

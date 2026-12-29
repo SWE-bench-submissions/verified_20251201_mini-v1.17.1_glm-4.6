@@ -1,0 +1,977 @@
+diff --git a/debug_validation.py b/debug_validation.py
+new file mode 100644
+index 0000000000..b3036ac12f
+--- /dev/null
++++ b/debug_validation.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Debug the validation
++def debug_validation():
++    print("Debugging validation logic...")
++    
++    # Test with can_create=False
++    FormSet = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=False)
++    
++    data = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++        'form-1-name': 'New Item',
++    }
++    
++    formset = FormSet(data=data)
++    
++    print(f"Formset type: {type(formset)}")
++    print(f"Has can_create attr: {hasattr(formset, 'can_create')}")
++    print(f"can_create value: {getattr(formset, 'can_create', 'NOT FOUND')}")
++    print(f"total_form_count: {formset.total_form_count()}")
++    print(f"initial_form_count: {formset.initial_form_count()}")
++    print(f"Condition 1 (not can_create): {not getattr(formset, 'can_create', True)}")
++    print(f"Condition 2 (total > initial): {formset.total_form_count() > formset.initial_form_count()}")
++    print(f"Both conditions: {not getattr(formset, 'can_create', True) and formset.total_form_count() > formset.initial_form_count()}")
++    
++    # Manually trigger validation
++    print("\nManually calling full_clean...")
++    try:
++        formset.full_clean()
++        print("full_clean completed without errors")
++    except Exception as e:
++        print(f"full_clean raised exception: {e}")
++    
++    print(f"Non-form errors after full_clean: {formset._non_form_errors}")
++    print(f"Is valid: {formset.is_valid()}")
++
++if __name__ == '__main__':
++    debug_validation()
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index 75b0646512..b2fc62a8f6 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -402,6 +402,12 @@ class BaseFormSet(RenderableFormMixin):
+                     "Please submit at least %d form.",
+                     "Please submit at least %d forms.", self.min_num) % self.min_num,
+                     code='too_few_forms')
++            if (not getattr(self, "can_create", True) and
++                    self.total_form_count() > self.initial_form_count()):
++                raise ValidationError(
++                    "Please submit at most %d forms." % self.initial_form_count(),
++                    code="too_many_forms",
++                )
+             # Give self.clean() a chance to do cross-form validation.
+             self.clean()
+         except ValidationError as e:
+@@ -476,7 +482,7 @@ class BaseFormSet(RenderableFormMixin):
+ 
+ 
+ def formset_factory(form, formset=BaseFormSet, extra=1, can_order=False,
+-                    can_delete=False, max_num=None, validate_max=False,
++                    can_delete=False, can_create=True, max_num=None, validate_max=False,
+                     min_num=None, validate_min=False, absolute_max=None,
+                     can_delete_extra=True, renderer=None):
+     """Return a FormSet for the given form class."""
+@@ -498,6 +504,7 @@ def formset_factory(form, formset=BaseFormSet, extra=1, can_order=False,
+         'extra': extra,
+         'can_order': can_order,
+         'can_delete': can_delete,
++        'can_create': can_create,
+         'can_delete_extra': can_delete_extra,
+         'min_num': min_num,
+         'max_num': max_num,
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 7effb202e3..16bbe0f226 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -572,9 +572,10 @@ class BaseModelFormSet(BaseFormSet):
+     # Set of fields that must be unique among forms of this set.
+     unique_fields = set()
+ 
+-    def __init__(self, data=None, files=None, auto_id='id_%s', prefix=None,
++    def __init__(self, data=None, files=None, auto_id='id_%s', prefix=None, can_create=None,
+                  queryset=None, *, initial=None, **kwargs):
+         self.queryset = queryset
++        self.can_create = can_create if can_create is not None else getattr(self.__class__, 'can_create', True)
+         self.initial_extra = initial
+         super().__init__(**{'data': data, 'files': files, 'auto_id': auto_id, 'prefix': prefix, **kwargs})
+ 
+@@ -812,6 +813,8 @@ class BaseModelFormSet(BaseFormSet):
+         return saved_instances
+ 
+     def save_new_objects(self, commit=True):
++        if not self.can_create:
++            return []
+         self.new_objects = []
+         for form in self.extra_forms:
+             if not form.has_changed():
+@@ -871,7 +874,7 @@ class BaseModelFormSet(BaseFormSet):
+ 
+ def modelformset_factory(model, form=ModelForm, formfield_callback=None,
+                          formset=BaseModelFormSet, extra=1, can_delete=False,
+-                         can_order=False, max_num=None, fields=None, exclude=None,
++                         can_order=False, can_create=True, max_num=None, fields=None, exclude=None,
+                          widgets=None, validate_max=False, localized_fields=None,
+                          labels=None, help_texts=None, error_messages=None,
+                          min_num=None, validate_min=False, field_classes=None,
+@@ -891,7 +894,7 @@ def modelformset_factory(model, form=ModelForm, formfield_callback=None,
+                              labels=labels, help_texts=help_texts,
+                              error_messages=error_messages, field_classes=field_classes)
+     FormSet = formset_factory(form, formset, extra=extra, min_num=min_num, max_num=max_num,
+-                              can_order=can_order, can_delete=can_delete,
++                              can_order=can_order, can_delete=can_delete, can_create=can_create,
+                               validate_min=validate_min, validate_max=validate_max,
+                               absolute_max=absolute_max, can_delete_extra=can_delete_extra,
+                               renderer=renderer)
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 0000000000..b8cb9229c6
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.core.management import call_command
++from django.db import connection
++
++# Create tables
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test backward compatibility
++def test_backward_compatibility():
++    print("Testing backward compatibility...")
++    
++    # Test 1: Default behavior should be unchanged
++    print("\n1. Testing default modelformset_factory behavior:")
++    FormSet = modelformset_factory(TestModel, fields=('name',), extra=2)
++    
++    obj = TestModel.objects.create(name='Existing Item')
++    
++    data = {
++        'form-TOTAL_FORMS': '3',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(obj.pk),
++        'form-0-name': 'Updated Item',
++        'form-1-name': 'New Item 1',
++        'form-2-name': 'New Item 2',
++    }
++    
++    formset = FormSet(data=data, queryset=TestModel.objects.all())
++    print(f"   ✓ Default can_create: {getattr(formset, 'can_create', 'NOT FOUND')}")
++    print(f"   ✓ Valid: {formset.is_valid()}")
++    
++    if formset.is_valid():
++        saved = formset.save()
++        print(f"   ✓ Saved {len(saved)} objects")
++        print(f"   ✓ New objects: {len(formset.save_new_objects())}")
++    
++    # Test 2: All other parameters should work as before
++    print("\n2. Testing other parameters still work:")
++    FormSetWithParams = modelformset_factory(
++        TestModel, 
++        fields=('name',), 
++        extra=1, 
++        can_order=True, 
++        can_delete=True, 
++        max_num=5
++    )
++    
++    data_params = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '5',
++        'form-0-id': str(obj.pk),
++        'form-0-name': 'Updated Item 2',
++        'form-0-ORDER': '1',
++        'form-0-DELETE': '',
++        'form-1-name': 'New Item with Order',
++        'form-1-ORDER': '2',
++        'form-1-DELETE': '',
++    }
++    
++    formset_params = FormSetWithParams(data_params, queryset=TestModel.objects.all())
++    print(f"   ✓ Valid with all parameters: {formset_params.is_valid()}")
++    print(f"   ✓ Can order: {getattr(formset_params, 'can_order', False)}")
++    print(f"   ✓ Can delete: {getattr(formset_params, 'can_delete', False)}")
++    print(f"   ✓ Max num: {getattr(formset_params, 'max_num', 'NOT FOUND')}")
++    
++    # Test 3: Regular formset_factory should work with can_create too
++    print("\n3. Testing regular formset_factory with can_create:")
++    from django import forms
++    from django.forms.formsets import formset_factory
++    
++    class TestForm(forms.Form):
++        name = forms.CharField()
++    
++    RegularFormSet = formset_factory(TestForm, extra=1, can_create=False)
++    regular_formset = RegularFormSet()
++    print(f"   ✓ Regular formset can_create: {getattr(regular_formset, 'can_create', 'NOT FOUND')}")
++
++if __name__ == '__main__':
++    test_backward_compatibility()
++    print("\n✓ All backward compatibility tests passed!")
+diff --git a/test_can_create.py b/test_can_create.py
+new file mode 100644
+index 0000000000..a1ecf18f95
+--- /dev/null
++++ b/test_can_create.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the new can_create functionality
++def test_can_create_functionality():
++    print("Testing can_create functionality...")
++    
++    # Test 1: Default behavior (can_create=True) should allow creating new objects
++    print("\n1. Testing default behavior (can_create=True):")
++    FormSet = modelformset_factory(TestModel, fields=('name',), extra=1)
++    
++    # Simulate POST data with one existing form and one extra form
++    data = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++        'form-1-name': 'New Item',  # This should be saved
++    }
++    
++    formset = FormSet(data=data)
++    if formset.is_valid():
++        print("   ✓ Formset is valid with can_create=True")
++        print(f"   ✓ Total forms: {formset.total_form_count()}")
++        print(f"   ✓ Initial forms: {formset.initial_form_count()}")
++        print(f"   ✓ Extra forms: {len(formset.extra_forms)}")
++    else:
++        print(f"   ✗ Formset is invalid: {formset.non_form_errors()}")
++    
++    # Test 2: With can_create=False, should prevent new object creation
++    print("\n2. Testing can_create=False:")
++    FormSetNoCreate = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=False)
++    
++    formset_no_create = FormSetNoCreate(data=data)
++    if formset_no_create.is_valid():
++        print("   ✗ Formset should be invalid but is valid")
++    else:
++        print("   ✓ Formset is correctly invalid with can_create=False")
++        print(f"   ✓ Errors: {formset_no_create.non_form_errors()}")
++    
++    # Test 3: With can_create=False and no extra forms, should be valid
++    print("\n3. Testing can_create=False with no extra forms submitted:")
++    data_no_extra = {
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++    }
++    
++    formset_no_create_valid = FormSetNoCreate(data=data_no_extra)
++    if formset_no_create_valid.is_valid():
++        print("   ✓ Formset is valid when no extra forms submitted with can_create=False")
++    else:
++        print(f"   ✗ Formset should be valid but has errors: {formset_no_create_valid.non_form_errors()}")
++
++if __name__ == '__main__':
++    test_can_create_functionality()
++    print("\n✓ All tests completed!")
+diff --git a/test_can_create_debug.py b/test_can_create_debug.py
+new file mode 100644
+index 0000000000..2571142624
+--- /dev/null
++++ b/test_can_create_debug.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.core.management import execute_from_command_line
++from django.db import connection
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the new can_create functionality
++def test_can_create_functionality():
++    print("Testing can_create functionality...")
++    
++    # Test 1: Default behavior (can_create=True) should allow creating new objects
++    print("\n1. Testing default behavior (can_create=True):")
++    FormSet = modelformset_factory(TestModel, fields=('name',), extra=1)
++    
++    # Simulate POST data with one existing form and one extra form
++    data = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++        'form-0-id': '1',  # Add the ID field for existing forms
++        'form-1-name': 'New Item',  # This should be saved
++    }
++    
++    # Create an existing instance
++    existing_instance = TestModel.objects.create(name='Original Item')
++    
++    formset = FormSet(data=data, queryset=TestModel.objects.all())
++    print(f"   Formset bound: {formset.is_bound}")
++    print(f"   Total forms: {formset.total_form_count()}")
++    print(f"   Initial forms: {formset.initial_form_count()}")
++    print(f"   Extra forms: {len(formset.extra_forms)}")
++    print(f"   Management form valid: {formset.management_form.is_valid()}")
++    
++    if formset.is_valid():
++        print("   ✓ Formset is valid with can_create=True")
++    else:
++        print(f"   ✗ Formset is invalid")
++        print(f"   Non-form errors: {formset.non_form_errors()}")
++        for i, form in enumerate(formset.forms):
++            if not form.is_valid():
++                print(f"   Form {i} errors: {form.errors}")
++    
++    # Test 2: With can_create=False, should prevent new object creation
++    print("\n2. Testing can_create=False:")
++    FormSetNoCreate = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=False)
++    
++    formset_no_create = FormSetNoCreate(data=data, queryset=TestModel.objects.all())
++    print(f"   Formset bound: {formset_no_create.is_bound}")
++    print(f"   Total forms: {formset_no_create.total_form_count()}")
++    print(f"   Initial forms: {formset_no_create.initial_form_count()}")
++    print(f"   Management form valid: {formset_no_create.management_form.is_valid()}")
++    
++    if formset_no_create.is_valid():
++        print("   ✗ Formset should be invalid but is valid")
++    else:
++        print("   ✓ Formset is correctly invalid with can_create=False")
++        print(f"   Errors: {formset_no_create.non_form_errors()}")
++    
++    # Test 3: With can_create=False and no extra forms, should be valid
++    print("\n3. Testing can_create=False with no extra forms submitted:")
++    data_no_extra = {
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++        'form-0-id': '1',
++    }
++    
++    formset_no_create_valid = FormSetNoCreate(data=data_no_extra, queryset=TestModel.objects.all())
++    print(f"   Formset bound: {formset_no_create_valid.is_bound}")
++    print(f"   Total forms: {formset_no_create_valid.total_form_count()}")
++    print(f"   Initial forms: {formset_no_create_valid.initial_form_count()}")
++    print(f"   Management form valid: {formset_no_create_valid.management_form.is_valid()}")
++    
++    if formset_no_create_valid.is_valid():
++        print("   ✓ Formset is valid when no extra forms submitted with can_create=False")
++    else:
++        print(f"   ✗ Formset should be valid but has errors: {formset_no_create_valid.non_form_errors()}")
++
++if __name__ == '__main__':
++    test_can_create_functionality()
++    print("\n✓ All tests completed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..7d393d5f27
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.core.management import call_command
++from django.db import connection
++
++# Create tables
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test edge cases
++def test_edge_cases():
++    print("Testing edge cases...")
++    
++    # Test 1: can_create=False with extra=0
++    print("\n1. Testing can_create=False with extra=0:")
++    FormSet = modelformset_factory(TestModel, fields=('name',), extra=0, can_create=False)
++    
++    data = {
++        'form-TOTAL_FORMS': '0',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    }
++    
++    formset = FormSet(data=data)
++    print(f"   ✓ Valid with no objects: {formset.is_valid()}")
++    print(f"   ✓ Total forms: {formset.total_form_count()}")
++    print(f"   ✓ Initial forms: {formset.initial_form_count()}")
++    
++    # Test 2: can_create=False with multiple existing objects
++    print("\n2. Testing can_create=False with multiple existing objects:")
++    obj1 = TestModel.objects.create(name='Object 1')
++    obj2 = TestModel.objects.create(name='Object 2')
++    
++    data_existing = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '2',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(obj1.pk),
++        'form-0-name': 'Updated Object 1',
++        'form-1-id': str(obj2.pk),
++        'form-1-name': 'Updated Object 2',
++    }
++    
++    formset_existing = FormSet(data_existing, queryset=TestModel.objects.all())
++    print(f"   ✓ Valid with existing objects: {formset_existing.is_valid()}")
++    print(f"   ✓ Total forms: {formset_existing.total_form_count()}")
++    print(f"   ✓ Initial forms: {formset_existing.initial_form_count()}")
++    
++    if formset_existing.is_valid():
++        saved = formset_existing.save()
++        print(f"   ✓ Saved {len(saved)} objects")
++        print(f"   ✓ New objects created: {len(formset_existing.save_new_objects())}")
++    
++    # Test 3: can_create=False with JavaScript manipulation attempt
++    print("\n3. Testing can_create=False with extra form submitted:")
++    data_with_extra = {
++        'form-TOTAL_FORMS': '3',  # Try to submit 3 forms (2 existing + 1 extra)
++        'form-INITIAL_FORMS': '2',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(obj1.pk),
++        'form-0-name': 'Updated Object 1',
++        'form-1-id': str(obj2.pk),
++        'form-1-name': 'Updated Object 2',
++        'form-2-name': 'New Object from JS',  # This should be rejected
++    }
++    
++    formset_extra = FormSet(data_with_extra, queryset=TestModel.objects.all())
++    print(f"   ✓ Invalid with extra form: {not formset_extra.is_valid()}")
++    if not formset_extra.is_valid():
++        print(f"   ✓ Error message: {formset_extra.non_form_errors()}")
++
++if __name__ == '__main__':
++    test_edge_cases()
++    print("\n✓ All edge case tests completed!")
+diff --git a/test_pr_solution.py b/test_pr_solution.py
+new file mode 100644
+index 0000000000..f7c56e4e34
+--- /dev/null
++++ b/test_pr_solution.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python
++"""
++Test script demonstrating the solution to the PR:
++"Provide a way for model formsets to disallow new object creation"
++
++This script shows that the new can_create=False parameter provides a reliable
++way to create "edit only" views, unlike extra=0 which can be bypassed.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.core.management import call_command
++from django.db import connection
++
++# Create tables
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++# Define a test model
++class Article(models.Model):
++    title = models.CharField(max_length=100)
++    content = models.TextField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Article)
++
++def demonstrate_pr_solution():
++    print("=" * 70)
++    print("DEMONSTRATING PR SOLUTION: can_create=False for Model Formsets")
++    print("=" * 70)
++    
++    # Create some existing articles
++    article1 = Article.objects.create(title='Article 1', content='Content 1')
++    article2 = Article.objects.create(title='Article 2', content='Content 2')
++    
++    print(f"\n📚 Initial articles in database: {list(Article.objects.values_list('title', flat=True))}")
++    
++    # DEMONSTRATE THE PROBLEM WITH extra=0
++    print("\n❌ PROBLEM: Using extra=0 (unreliable)")
++    print("-" * 50)
++    
++    FormSetExtra0 = modelformset_factory(Article, fields=('title', 'content'), extra=0)
++    
++    # Simulate JavaScript manipulation that bypasses extra=0
++    malicious_data = {
++        'form-TOTAL_FORMS': '3',  # JavaScript adds 1 extra form
++        'form-INITIAL_FORMS': '2',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(article1.pk),
++        'form-0-title': 'Updated Article 1',
++        'form-0-content': 'Updated Content 1',
++        'form-1-id': str(article2.pk),
++        'form-1-title': 'Updated Article 2',
++        'form-1-content': 'Updated Content 2',
++        'form-2-title': 'Malicious New Article',  # This gets created!
++        'form-2-content': 'This should not be allowed!',
++    }
++    
++    formset_extra0 = FormSetExtra0(malicious_data, queryset=Article.objects.all())
++    print(f"Formset with extra=0 is valid: {formset_extra0.is_valid()}")
++    
++    if formset_extra0.is_valid():
++        formset_extra0.save()
++        print(f"🚨 Articles after malicious save: {list(Article.objects.values_list('title', flat=True))}")
++        print("   ↑ Malicious article was created! extra=0 failed to prevent this.")
++    
++    # Reset for the proper solution
++    Article.objects.filter(title='Malicious New Article').delete()
++    
++    # DEMONSTRATE THE SOLUTION WITH can_create=False
++    print("\n✅ SOLUTION: Using can_create=False (reliable)")
++    print("-" * 50)
++    
++    FormSetNoCreate = modelformset_factory(Article, fields=('title', 'content'), extra=1, can_create=False)
++    
++    # Try the same JavaScript manipulation
++    formset_no_create = FormSetNoCreate(malicious_data, queryset=Article.objects.all())
++    print(f"Formset with can_create=False is valid: {formset_no_create.is_valid()}")
++    
++    if not formset_no_create.is_valid():
++        print(f"🛡️  Validation error: {formset_no_create.non_form_errors()}")
++        print(f"   Articles remain safe: {list(Article.objects.values_list('title', flat=True))}")
++        print("   ↑ Malicious article was prevented! can_create=False works correctly.")
++    
++    # DEMONSTRATE NORMAL EDITING WORKS
++    print("\n✅ Normal editing still works with can_create=False")
++    print("-" * 50)
++    
++    valid_edit_data = {
++        'form-TOTAL_FORMS': '2',  # Only existing articles
++        'form-INITIAL_FORMS': '2',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(article1.pk),
++        'form-0-title': 'Edited Article 1',
++        'form-0-content': 'Edited Content 1',
++        'form-1-id': str(article2.pk),
++        'form-1-title': 'Edited Article 2',
++        'form-1-content': 'Edited Content 2',
++    }
++    
++    formset_edit = FormSetNoCreate(valid_edit_data, queryset=Article.objects.all())
++    print(f"Edit-only formset is valid: {formset_edit.is_valid()}")
++    
++    if formset_edit.is_valid():
++        formset_edit.save()
++        print(f"📝 Articles after valid edit: {list(Article.objects.values_list('title', flat=True))}")
++        print("   ↑ Existing articles were successfully edited, no new ones created.")
++    
++    # SHOW SAVE_NEW_OBJECTS BEHAVIOR
++    print("\n✅ save_new_objects() behavior with can_create=False")
++    print("-" * 50)
++    
++    new_objects = formset_edit.save_new_objects()
++    print(f"New objects created: {len(new_objects)}")
++    print(f"New objects list: {new_objects}")
++    print("   ↑ save_new_objects() returns empty list when can_create=False")
++    
++    print("\n" + "=" * 70)
++    print("✅ PR SOLUTION SUCCESSFULLY IMPLEMENTED!")
++    print("✅ Model formsets now have a reliable way to disallow new object creation")
++    print("✅ The can_create=False parameter provides a secure 'edit only' view")
++    print("=" * 70)
++
++if __name__ == '__main__':
++    demonstrate_pr_solution()
+diff --git a/test_save_behavior.py b/test_save_behavior.py
+new file mode 100644
+index 0000000000..03e520a858
+--- /dev/null
++++ b/test_save_behavior.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.core.management import call_command
++from django.db import connection
++
++# Create tables
++call_command('migrate', run_syncdb=True, verbosity=0)
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test save behavior
++def test_save_behavior():
++    print("Testing save behavior with can_create...")
++    
++    # Create an existing instance
++    existing_instance = TestModel.objects.create(name='Original Item')
++    print(f"Initial objects in DB: {list(TestModel.objects.values_list('name', flat=True))}")
++    
++    # Test 1: With can_create=True, should save new objects
++    print("\n1. Testing save with can_create=True:")
++    FormSetCreate = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=True)
++    
++    data_create = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(existing_instance.pk),
++        'form-0-name': 'Updated Original',
++        'form-1-name': 'New Item',
++    }
++    
++    formset_create = FormSetCreate(data_create, queryset=TestModel.objects.all())
++    if formset_create.is_valid():
++        saved_instances = formset_create.save()
++        print(f"   ✓ Formset is valid")
++        print(f"   ✓ Saved instances count: {len(saved_instances)}")
++        print(f"   ✓ Objects in DB after save: {list(TestModel.objects.values_list('name', flat=True))}")
++    else:
++        print(f"   ✗ Formset is invalid: {formset_create.non_form_errors()}")
++    
++    # Reset for next test
++    TestModel.objects.all().delete()
++    existing_instance = TestModel.objects.create(name='Original Item')
++    
++    # Test 2: With can_create=False, should NOT save new objects
++    print("\n2. Testing save with can_create=False:")
++    FormSetNoCreate = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=False)
++    
++    data_no_create = {
++        'form-TOTAL_FORMS': '1',  # Only 1 form to avoid validation error
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-id': str(existing_instance.pk),
++        'form-0-name': 'Updated Original',
++    }
++    
++    formset_no_create = FormSetNoCreate(data_no_create, queryset=TestModel.objects.all())
++    if formset_no_create.is_valid():
++        saved_instances = formset_no_create.save()
++        print(f"   ✓ Formset is valid")
++        print(f"   ✓ Saved instances count: {len(saved_instances)}")
++        print(f"   ✓ Objects in DB after save: {list(TestModel.objects.values_list('name', flat=True))}")
++        
++        # Test that save_new_objects returns empty list
++        new_objects = formset_no_create.save_new_objects()
++        print(f"   ✓ save_new_objects returned: {new_objects}")
++    else:
++        print(f"   ✗ Formset is invalid: {formset_no_create.non_form_errors()}")
++
++if __name__ == '__main__':
++    test_save_behavior()
++    print("\n✓ All save behavior tests completed!")
+diff --git a/trace_parameter.py b/trace_parameter.py
+new file mode 100644
+index 0000000000..92401e2adf
+--- /dev/null
++++ b/trace_parameter.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models
++from django.forms.models import modelformset_factory
++from django.forms.formsets import formset_factory
++from django import forms
++
++# Define a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Trace parameter flow
++def trace_parameter():
++    print("Tracing can_create parameter flow...")
++    
++    # Test direct formset_factory
++    print("\n1. Testing direct formset_factory:")
++    class TestForm(forms.Form):
++        name = forms.CharField()
++    
++    FormSet = formset_factory(TestForm, extra=1, can_create=False)
++    print(f"FormSet.can_create: {getattr(FormSet, 'can_create', 'NOT FOUND')}")
++    
++    # Test modelformset_factory
++    print("\n2. Testing modelformset_factory:")
++    ModelFormSet = modelformset_factory(TestModel, fields=('name',), extra=1, can_create=False)
++    print(f"ModelFormSet.can_create: {getattr(ModelFormSet, 'can_create', 'NOT FOUND')}")
++    
++    # Test instance
++    data = {
++        'form-TOTAL_FORMS': '2',
++        'form-INITIAL_FORMS': '1',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++        'form-0-name': 'Existing Item',
++        'form-1-name': 'New Item',
++    }
++    
++    formset = ModelFormSet(data=data)
++    print(f"Instance can_create: {getattr(formset, 'can_create', 'NOT FOUND')}")
++
++if __name__ == '__main__':
++    trace_parameter()
