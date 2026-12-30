@@ -1,0 +1,151 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..ae435038c1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,85 @@
++import datetime
++import os
++import sys
++import django
++
++# Setup Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.utils import timezone
++from django.utils.timesince import timesince
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        USE_TZ=True,
++        INSTALLED_APPS=[],
++    )
++
++django.setup()
++
++def test_case(name, d, now=None):
++    """Test a specific case and return success/failure"""
++    try:
++        result = timesince(d, now)
++        print(f"✓ {name}: '{result}'")
++        return True
++    except Exception as e:
++        print(f"✗ {name}: {type(e).__name__}: {e}")
++        return False
++
++def run_comprehensive_tests():
++    """Run comprehensive tests for the timesince fix"""
++    print("Running comprehensive tests for timesince with timezone-aware datetimes...")
++    
++    success_count = 0
++    total_tests = 0
++    
++    # Test 1: Original bug case - tz-aware, >1 month
++    total_tests += 1
++    now = timezone.now()
++    d = now - datetime.timedelta(days=31)
++    if test_case("tz-aware, 31 days ago", d):
++        success_count += 1
++    
++    # Test 2: tz-aware, >2 months
++    total_tests += 1
++    d = now - datetime.timedelta(days=65)
++    if test_case("tz-aware, 65 days ago", d):
++        success_count += 1
++    
++    # Test 3: tz-aware, <1 month (should not use pivot)
++    total_tests += 1
++    d = now - datetime.timedelta(days=15)
++    if test_case("tz-aware, 15 days ago", d):
++        success_count += 1
++    
++    # Test 4: tz-aware, >1 year
++    total_tests += 1
++    d = now - datetime.timedelta(days=400)
++    if test_case("tz-aware, 400 days ago", d):
++        success_count += 1
++    
++    # Test 5: timezone-naive datetime (original behavior should be preserved)
++    total_tests += 1
++    naive_now = datetime.datetime.now()
++    naive_d = naive_now - datetime.timedelta(days=31)
++    if test_case("timezone-naive, 31 days ago", naive_d, naive_now):
++        success_count += 1
++    
++    # Test 6: tz-aware with microseconds
++    total_tests += 1
++    now = timezone.now()
++    d = now - datetime.timedelta(days=31, microseconds=500)
++    if test_case("tz-aware with microseconds, 31 days ago", d):
++        success_count += 1
++    
++    print(f"\nTest Results: {success_count}/{total_tests} passed")
++    return success_count == total_tests
++
++if __name__ == "__main__":
++    success = run_comprehensive_tests()
++    sys.exit(0 if success else 1)
+diff --git a/django/utils/timesince.py b/django/utils/timesince.py
+index 701c49bab9..1241177535 100644
+--- a/django/utils/timesince.py
++++ b/django/utils/timesince.py
+@@ -97,6 +97,8 @@ def timesince(d, now=None, reversed=False, time_strings=None, depth=2):
+             d.hour,
+             d.minute,
+             d.second,
++            0,  # microsecond
++            d.tzinfo,
+         )
+     else:
+         pivot = d
+diff --git a/test_timesince_bug.py b/test_timesince_bug.py
+new file mode 100644
+index 0000000000..7b13aa30b4
+--- /dev/null
++++ b/test_timesince_bug.py
+@@ -0,0 +1,41 @@
++import datetime
++import os
++import sys
++import django
++
++# Setup Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++sys.path.insert(0, '.')
++
++import django
++from django.conf import settings
++from django.utils import timezone
++from django.utils.timesince import timesince
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        USE_TZ=True,
++        INSTALLED_APPS=[],
++    )
++
++django.setup()
++
++def test_timesince_bug():
++    """Test that reproduces the timesince bug with tz-aware datetimes"""
++    print("Testing timesince with tz-aware datetime and >1 month interval...")
++    
++    now = timezone.now()
++    d = now - datetime.timedelta(days=31)
++    
++    try:
++        result = timesince(d)
++        print(f"SUCCESS: timesince returned '{result}'")
++        return True
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_timesince_bug()
++    sys.exit(0 if success else 1)

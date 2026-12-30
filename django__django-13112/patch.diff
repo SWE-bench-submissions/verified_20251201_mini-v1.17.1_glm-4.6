@@ -1,0 +1,2513 @@
+diff --git a/DJ_RegLogin/__init__.py b/DJ_RegLogin/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/DJ_RegLogin/apps.py b/DJ_RegLogin/apps.py
+new file mode 100644
+index 0000000000..b41a0e5814
+--- /dev/null
++++ b/DJ_RegLogin/apps.py
+@@ -0,0 +1,5 @@
++from django.apps import AppConfig
++
++class DJ_RegLoginConfig(AppConfig):
++    name = 'DJ_RegLogin'
++    verbose_name = "Contents"
+diff --git a/DJ_RegLogin/models.py b/DJ_RegLogin/models.py
+new file mode 100644
+index 0000000000..0543c9a22b
+--- /dev/null
++++ b/DJ_RegLogin/models.py
+@@ -0,0 +1,16 @@
++from django.db import models
++
++class Category(models.Model):
++    title = models.CharField(max_length=100, db_index=True)
++    
++    class Meta:
++        verbose_name = 'Category'
++        verbose_name_plural = 'Categories'
++
++class Content(models.Model):
++    title = models.CharField(max_length=100, unique=True)
++    slug = models.SlugField(max_length=100, unique=True)
++    category = models.ForeignKey('dj_reglogin.category', on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'DJ_RegLogin'
+diff --git a/debug_models.py b/debug_models.py
+new file mode 100644
+index 0000000000..ed515f4cd5
+--- /dev/null
++++ b/debug_models.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++"""
++Debug script to see what models are registered in the app.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++
++print("Debugging model registration...")
++
++# Get the app config with the correct case
++app_config = apps.get_app_config('DJ_RegLogin')
++print(f"App config: {app_config}")
++print(f"App label: {app_config.label}")
++
++# Check what models are registered
++print(f"Models dictionary keys: {list(app_config.models.keys())}")
++
++# Try to get the Category model
++try:
++    category_model = app_config.get_model('category')
++    print(f"Found category model with lowercase: {category_model}")
++except Exception as e:
++    print(f"Failed to get category model with lowercase: {e}")
++
++try:
++    category_model = app_config.get_model('Category')
++    print(f"Found category model with correct case: {category_model}")
++except Exception as e:
++    print(f"Failed to get category model with correct case: {e}")
++
++# Check the model's meta info
++try:
++    category_model = app_config.get_model('category')
++    print(f"Model app_label: {category_model._meta.app_label}")
++    print(f"Model model_name: {category_model._meta.model_name}")
++    print(f"Model verbose_name: {category_model._meta.verbose_name}")
++except Exception as e:
++    print(f"Failed to inspect model: {e}")
++
+diff --git a/debug_stateapps.py b/debug_stateapps.py
+new file mode 100644
+index 0000000000..b9243d363c
+--- /dev/null
++++ b/debug_stateapps.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++"""
++Debug script to see what's happening in StateApps.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.migrations.state import StateApps
++
++print("Debugging StateApps...")
++
++# Get all the model states from the current apps
++model_states = {}
++for model in apps.get_models(include_auto_created=True):
++    if model._meta.app_label == 'DJ_RegLogin':
++        from django.db.migrations.state import ModelState
++        model_states[f"{model._meta.app_label}.{model._meta.model_name}"] = ModelState.from_model(model)
++
++print(f"Model states: {list(model_states.keys())}")
++
++# Create StateApps
++try:
++    state_apps = StateApps(['DJ_RegLogin'], model_states)
++    print("StateApps created successfully!")
++    print(f"StateApps app_configs: {list(state_apps.app_configs.keys())}")
++    
++    # Test get_app_config with different cases
++    try:
++        config1 = state_apps.get_app_config('DJ_RegLogin')
++        print(f"Found app config with correct case: {config1.label}")
++    except Exception as e:
++        print(f"Failed to get app config with correct case: {e}")
++    
++    try:
++        config2 = state_apps.get_app_config('dj_reglogin')
++        print(f"Found app config with lowercase: {config2.label}")
++    except Exception as e:
++        print(f"Failed to get app config with lowercase: {e}")
++        
++except Exception as e:
++    print(f"Failed to create StateApps: {e}")
++    import traceback
++    traceback.print_exc()
++
+diff --git a/django/apps/registry.py b/django/apps/registry.py
+index 408964a146..9a0827bd7b 100644
+--- a/django/apps/registry.py
++++ b/django/apps/registry.py
+@@ -154,12 +154,17 @@ class Apps:
+         try:
+             return self.app_configs[app_label]
+         except KeyError:
++            # Try case-insensitive lookup
++            for stored_label, app_config in self.app_configs.items():
++                if stored_label.lower() == app_label.lower():
++                    return app_config
+             message = "No installed app with label '%s'." % app_label
+             for app_config in self.get_app_configs():
+                 if app_config.name == app_label:
+                     message += " Did you mean '%s'?" % app_config.label
+                     break
+             raise LookupError(message)
++            raise LookupError(message)
+ 
+     # This method is performance-critical at least for Django's test suite.
+     @functools.lru_cache(maxsize=None)
+diff --git a/django/apps/registry.py.backup b/django/apps/registry.py.backup
+new file mode 100644
+index 0000000000..408964a146
+--- /dev/null
++++ b/django/apps/registry.py.backup
+@@ -0,0 +1,427 @@
++import functools
++import sys
++import threading
++import warnings
++from collections import Counter, defaultdict
++from functools import partial
++
++from django.core.exceptions import AppRegistryNotReady, ImproperlyConfigured
++
++from .config import AppConfig
++
++
++class Apps:
++    """
++    A registry that stores the configuration of installed applications.
++
++    It also keeps track of models, e.g. to provide reverse relations.
++    """
++
++    def __init__(self, installed_apps=()):
++        # installed_apps is set to None when creating the master registry
++        # because it cannot be populated at that point. Other registries must
++        # provide a list of installed apps and are populated immediately.
++        if installed_apps is None and hasattr(sys.modules[__name__], 'apps'):
++            raise RuntimeError("You must supply an installed_apps argument.")
++
++        # Mapping of app labels => model names => model classes. Every time a
++        # model is imported, ModelBase.__new__ calls apps.register_model which
++        # creates an entry in all_models. All imported models are registered,
++        # regardless of whether they're defined in an installed application
++        # and whether the registry has been populated. Since it isn't possible
++        # to reimport a module safely (it could reexecute initialization code)
++        # all_models is never overridden or reset.
++        self.all_models = defaultdict(dict)
++
++        # Mapping of labels to AppConfig instances for installed apps.
++        self.app_configs = {}
++
++        # Stack of app_configs. Used to store the current state in
++        # set_available_apps and set_installed_apps.
++        self.stored_app_configs = []
++
++        # Whether the registry is populated.
++        self.apps_ready = self.models_ready = self.ready = False
++        # For the autoreloader.
++        self.ready_event = threading.Event()
++
++        # Lock for thread-safe population.
++        self._lock = threading.RLock()
++        self.loading = False
++
++        # Maps ("app_label", "modelname") tuples to lists of functions to be
++        # called when the corresponding model is ready. Used by this class's
++        # `lazy_model_operation()` and `do_pending_operations()` methods.
++        self._pending_operations = defaultdict(list)
++
++        # Populate apps and models, unless it's the master registry.
++        if installed_apps is not None:
++            self.populate(installed_apps)
++
++    def populate(self, installed_apps=None):
++        """
++        Load application configurations and models.
++
++        Import each application module and then each model module.
++
++        It is thread-safe and idempotent, but not reentrant.
++        """
++        if self.ready:
++            return
++
++        # populate() might be called by two threads in parallel on servers
++        # that create threads before initializing the WSGI callable.
++        with self._lock:
++            if self.ready:
++                return
++
++            # An RLock prevents other threads from entering this section. The
++            # compare and set operation below is atomic.
++            if self.loading:
++                # Prevent reentrant calls to avoid running AppConfig.ready()
++                # methods twice.
++                raise RuntimeError("populate() isn't reentrant")
++            self.loading = True
++
++            # Phase 1: initialize app configs and import app modules.
++            for entry in installed_apps:
++                if isinstance(entry, AppConfig):
++                    app_config = entry
++                else:
++                    app_config = AppConfig.create(entry)
++                if app_config.label in self.app_configs:
++                    raise ImproperlyConfigured(
++                        "Application labels aren't unique, "
++                        "duplicates: %s" % app_config.label)
++
++                self.app_configs[app_config.label] = app_config
++                app_config.apps = self
++
++            # Check for duplicate app names.
++            counts = Counter(
++                app_config.name for app_config in self.app_configs.values())
++            duplicates = [
++                name for name, count in counts.most_common() if count > 1]
++            if duplicates:
++                raise ImproperlyConfigured(
++                    "Application names aren't unique, "
++                    "duplicates: %s" % ", ".join(duplicates))
++
++            self.apps_ready = True
++
++            # Phase 2: import models modules.
++            for app_config in self.app_configs.values():
++                app_config.import_models()
++
++            self.clear_cache()
++
++            self.models_ready = True
++
++            # Phase 3: run ready() methods of app configs.
++            for app_config in self.get_app_configs():
++                app_config.ready()
++
++            self.ready = True
++            self.ready_event.set()
++
++    def check_apps_ready(self):
++        """Raise an exception if all apps haven't been imported yet."""
++        if not self.apps_ready:
++            from django.conf import settings
++            # If "not ready" is due to unconfigured settings, accessing
++            # INSTALLED_APPS raises a more helpful ImproperlyConfigured
++            # exception.
++            settings.INSTALLED_APPS
++            raise AppRegistryNotReady("Apps aren't loaded yet.")
++
++    def check_models_ready(self):
++        """Raise an exception if all models haven't been imported yet."""
++        if not self.models_ready:
++            raise AppRegistryNotReady("Models aren't loaded yet.")
++
++    def get_app_configs(self):
++        """Import applications and return an iterable of app configs."""
++        self.check_apps_ready()
++        return self.app_configs.values()
++
++    def get_app_config(self, app_label):
++        """
++        Import applications and returns an app config for the given label.
++
++        Raise LookupError if no application exists with this label.
++        """
++        self.check_apps_ready()
++        try:
++            return self.app_configs[app_label]
++        except KeyError:
++            message = "No installed app with label '%s'." % app_label
++            for app_config in self.get_app_configs():
++                if app_config.name == app_label:
++                    message += " Did you mean '%s'?" % app_config.label
++                    break
++            raise LookupError(message)
++
++    # This method is performance-critical at least for Django's test suite.
++    @functools.lru_cache(maxsize=None)
++    def get_models(self, include_auto_created=False, include_swapped=False):
++        """
++        Return a list of all installed models.
++
++        By default, the following models aren't included:
++
++        - auto-created models for many-to-many relations without
++          an explicit intermediate table,
++        - models that have been swapped out.
++
++        Set the corresponding keyword argument to True to include such models.
++        """
++        self.check_models_ready()
++
++        result = []
++        for app_config in self.app_configs.values():
++            result.extend(app_config.get_models(include_auto_created, include_swapped))
++        return result
++
++    def get_model(self, app_label, model_name=None, require_ready=True):
++        """
++        Return the model matching the given app_label and model_name.
++
++        As a shortcut, app_label may be in the form <app_label>.<model_name>.
++
++        model_name is case-insensitive.
++
++        Raise LookupError if no application exists with this label, or no
++        model exists with this name in the application. Raise ValueError if
++        called with a single argument that doesn't contain exactly one dot.
++        """
++        if require_ready:
++            self.check_models_ready()
++        else:
++            self.check_apps_ready()
++
++        if model_name is None:
++            app_label, model_name = app_label.split('.')
++
++        app_config = self.get_app_config(app_label)
++
++        if not require_ready and app_config.models is None:
++            app_config.import_models()
++
++        return app_config.get_model(model_name, require_ready=require_ready)
++
++    def register_model(self, app_label, model):
++        # Since this method is called when models are imported, it cannot
++        # perform imports because of the risk of import loops. It mustn't
++        # call get_app_config().
++        model_name = model._meta.model_name
++        app_models = self.all_models[app_label]
++        if model_name in app_models:
++            if (model.__name__ == app_models[model_name].__name__ and
++                    model.__module__ == app_models[model_name].__module__):
++                warnings.warn(
++                    "Model '%s.%s' was already registered. "
++                    "Reloading models is not advised as it can lead to inconsistencies, "
++                    "most notably with related models." % (app_label, model_name),
++                    RuntimeWarning, stacklevel=2)
++            else:
++                raise RuntimeError(
++                    "Conflicting '%s' models in application '%s': %s and %s." %
++                    (model_name, app_label, app_models[model_name], model))
++        app_models[model_name] = model
++        self.do_pending_operations(model)
++        self.clear_cache()
++
++    def is_installed(self, app_name):
++        """
++        Check whether an application with this name exists in the registry.
++
++        app_name is the full name of the app e.g. 'django.contrib.admin'.
++        """
++        self.check_apps_ready()
++        return any(ac.name == app_name for ac in self.app_configs.values())
++
++    def get_containing_app_config(self, object_name):
++        """
++        Look for an app config containing a given object.
++
++        object_name is the dotted Python path to the object.
++
++        Return the app config for the inner application in case of nesting.
++        Return None if the object isn't in any registered app config.
++        """
++        self.check_apps_ready()
++        candidates = []
++        for app_config in self.app_configs.values():
++            if object_name.startswith(app_config.name):
++                subpath = object_name[len(app_config.name):]
++                if subpath == '' or subpath[0] == '.':
++                    candidates.append(app_config)
++        if candidates:
++            return sorted(candidates, key=lambda ac: -len(ac.name))[0]
++
++    def get_registered_model(self, app_label, model_name):
++        """
++        Similar to get_model(), but doesn't require that an app exists with
++        the given app_label.
++
++        It's safe to call this method at import time, even while the registry
++        is being populated.
++        """
++        model = self.all_models[app_label].get(model_name.lower())
++        if model is None:
++            raise LookupError(
++                "Model '%s.%s' not registered." % (app_label, model_name))
++        return model
++
++    @functools.lru_cache(maxsize=None)
++    def get_swappable_settings_name(self, to_string):
++        """
++        For a given model string (e.g. "auth.User"), return the name of the
++        corresponding settings name if it refers to a swappable model. If the
++        referred model is not swappable, return None.
++
++        This method is decorated with lru_cache because it's performance
++        critical when it comes to migrations. Since the swappable settings don't
++        change after Django has loaded the settings, there is no reason to get
++        the respective settings attribute over and over again.
++        """
++        for model in self.get_models(include_swapped=True):
++            swapped = model._meta.swapped
++            # Is this model swapped out for the model given by to_string?
++            if swapped and swapped == to_string:
++                return model._meta.swappable
++            # Is this model swappable and the one given by to_string?
++            if model._meta.swappable and model._meta.label == to_string:
++                return model._meta.swappable
++        return None
++
++    def set_available_apps(self, available):
++        """
++        Restrict the set of installed apps used by get_app_config[s].
++
++        available must be an iterable of application names.
++
++        set_available_apps() must be balanced with unset_available_apps().
++
++        Primarily used for performance optimization in TransactionTestCase.
++
++        This method is safe in the sense that it doesn't trigger any imports.
++        """
++        available = set(available)
++        installed = {app_config.name for app_config in self.get_app_configs()}
++        if not available.issubset(installed):
++            raise ValueError(
++                "Available apps isn't a subset of installed apps, extra apps: %s"
++                % ", ".join(available - installed)
++            )
++
++        self.stored_app_configs.append(self.app_configs)
++        self.app_configs = {
++            label: app_config
++            for label, app_config in self.app_configs.items()
++            if app_config.name in available
++        }
++        self.clear_cache()
++
++    def unset_available_apps(self):
++        """Cancel a previous call to set_available_apps()."""
++        self.app_configs = self.stored_app_configs.pop()
++        self.clear_cache()
++
++    def set_installed_apps(self, installed):
++        """
++        Enable a different set of installed apps for get_app_config[s].
++
++        installed must be an iterable in the same format as INSTALLED_APPS.
++
++        set_installed_apps() must be balanced with unset_installed_apps(),
++        even if it exits with an exception.
++
++        Primarily used as a receiver of the setting_changed signal in tests.
++
++        This method may trigger new imports, which may add new models to the
++        registry of all imported models. They will stay in the registry even
++        after unset_installed_apps(). Since it isn't possible to replay
++        imports safely (e.g. that could lead to registering listeners twice),
++        models are registered when they're imported and never removed.
++        """
++        if not self.ready:
++            raise AppRegistryNotReady("App registry isn't ready yet.")
++        self.stored_app_configs.append(self.app_configs)
++        self.app_configs = {}
++        self.apps_ready = self.models_ready = self.loading = self.ready = False
++        self.clear_cache()
++        self.populate(installed)
++
++    def unset_installed_apps(self):
++        """Cancel a previous call to set_installed_apps()."""
++        self.app_configs = self.stored_app_configs.pop()
++        self.apps_ready = self.models_ready = self.ready = True
++        self.clear_cache()
++
++    def clear_cache(self):
++        """
++        Clear all internal caches, for methods that alter the app registry.
++
++        This is mostly used in tests.
++        """
++        # Call expire cache on each model. This will purge
++        # the relation tree and the fields cache.
++        self.get_models.cache_clear()
++        if self.ready:
++            # Circumvent self.get_models() to prevent that the cache is refilled.
++            # This particularly prevents that an empty value is cached while cloning.
++            for app_config in self.app_configs.values():
++                for model in app_config.get_models(include_auto_created=True):
++                    model._meta._expire_cache()
++
++    def lazy_model_operation(self, function, *model_keys):
++        """
++        Take a function and a number of ("app_label", "modelname") tuples, and
++        when all the corresponding models have been imported and registered,
++        call the function with the model classes as its arguments.
++
++        The function passed to this method must accept exactly n models as
++        arguments, where n=len(model_keys).
++        """
++        # Base case: no arguments, just execute the function.
++        if not model_keys:
++            function()
++        # Recursive case: take the head of model_keys, wait for the
++        # corresponding model class to be imported and registered, then apply
++        # that argument to the supplied function. Pass the resulting partial
++        # to lazy_model_operation() along with the remaining model args and
++        # repeat until all models are loaded and all arguments are applied.
++        else:
++            next_model, *more_models = model_keys
++
++            # This will be executed after the class corresponding to next_model
++            # has been imported and registered. The `func` attribute provides
++            # duck-type compatibility with partials.
++            def apply_next_model(model):
++                next_function = partial(apply_next_model.func, model)
++                self.lazy_model_operation(next_function, *more_models)
++            apply_next_model.func = function
++
++            # If the model has already been imported and registered, partially
++            # apply it to the function now. If not, add it to the list of
++            # pending operations for the model, where it will be executed with
++            # the model class as its sole argument once the model is ready.
++            try:
++                model_class = self.get_registered_model(*next_model)
++            except LookupError:
++                self._pending_operations[next_model].append(apply_next_model)
++            else:
++                apply_next_model(model_class)
++
++    def do_pending_operations(self, model):
++        """
++        Take a newly-prepared model and pass it to each function waiting for
++        it. This is called at the very end of Apps.register_model().
++        """
++        key = model._meta.app_label, model._meta.model_name
++        for function in self._pending_operations.pop(key, []):
++            function(model)
++
++
++apps = Apps(installed_apps=None)
+diff --git a/django/core/checks/model_checks b/django/core/checks/model_checks
+new file mode 100644
+index 0000000000..15d9b7fd86
+--- /dev/null
++++ b/django/core/checks/model_checks
+@@ -0,0 +1,210 @@
++import inspect
++import types
++from collections import defaultdict
++from itertools import chain
++
++from django.apps import apps
++from django.conf import settings
++from django.core.checks import Error, Tags, Warning, register
++
++
++@register(Tags.models)
++def check_all_models(app_configs=None, **kwargs):
++    db_table_models = defaultdict(list)
++    indexes = defaultdict(list)
++    constraints = defaultdict(list)
++    errors = []
++    if app_configs is None:
++        models = apps.get_models()
++    else:
++        models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
++    for model in models:
++        if model._meta.managed and not model._meta.proxy:
++            db_table_models[model._meta.db_table].append(model._meta.label)
++        if not inspect.ismethod(model.check):
++            errors.append(
++                Error(
++                    "The '%s.check()' class method is currently overridden by %r."
++                    % (model.__name__, model.check),
++                    obj=model,
++                    id='models.E020'
++                )
++            )
++        else:
++            errors.extend(model.check(**kwargs))
++        for model_index in model._meta.indexes:
++            indexes[model_index.name].append(model._meta.label)
++        for model_constraint in model._meta.constraints:
++            constraints[model_constraint.name].append(model._meta.label)
++    if settings.DATABASE_ROUTERS:
++        error_class, error_id = Warning, 'models.W035'
++        error_hint = (
++            'You have configured settings.DATABASE_ROUTERS. Verify that %s '
++            'are correctly routed to separate databases.'
++        )
++    else:
++        error_class, error_id = Error, 'models.E028'
++        error_hint = None
++    for db_table, model_labels in db_table_models.items():
++        if len(model_labels) != 1:
++            model_labels_str = ', '.join(model_labels)
++            errors.append(
++                error_class(
++                    "db_table '%s' is used by multiple models: %s."
++                    % (db_table, model_labels_str),
++                    obj=db_table,
++                    hint=(error_hint % model_labels_str) if error_hint else None,
++                    id=error_id,
++                )
++            )
++    for index_name, model_labels in indexes.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "index name '%s' is not unique %s %s." % (
++                        index_name,
++                        'for model' if len(model_labels) == 1 else 'among models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E029' if len(model_labels) == 1 else 'models.E030',
++                ),
++            )
++    for constraint_name, model_labels in constraints.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "constraint name '%s' is not unique %s %s." % (
++                        constraint_name,
++                        'for model' if len(model_labels) == 1 else 'among models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E031' if len(model_labels) == 1 else 'models.E032',
++                ),
++            )
++    return errors
++
++
++def _check_lazy_references(apps, ignore=None):
++    """
++    Ensure all lazy (i.e. string) model references have been resolved.
++
++    Lazy references are used in various places throughout Django, primarily in
++    related fields and model signals. Identify those common cases and provide
++    more helpful error messages for them.
++
++    The ignore parameter is used by StateApps to exclude swappable models from
++    this check.
++    """
++    pending_models = set(apps._pending_operations) - (ignore or set())
++
++    # Short circuit if there aren't any errors.
++    if not pending_models:
++        return []
++
++    from django.db.models import signals
++    model_signals = {
++        signal: name for name, signal in vars(signals).items()
++        if isinstance(signal, signals.ModelSignal)
++    }
++
++    def extract_operation(obj):
++        """
++        Take a callable found in Apps._pending_operations and identify the
++        original callable passed to Apps.lazy_model_operation(). If that
++        callable was a partial, return the inner, non-partial function and
++        any arguments and keyword arguments that were supplied with it.
++
++        obj is a callback defined locally in Apps.lazy_model_operation() and
++        annotated there with a `func` attribute so as to imitate a partial.
++        """
++        operation, args, keywords = obj, [], {}
++        while hasattr(operation, 'func'):
++            args.extend(getattr(operation, 'args', []))
++            keywords.update(getattr(operation, 'keywords', {}))
++            operation = operation.func
++        return operation, args, keywords
++
++    def app_model_error(model_key):
++        try:
++            apps.get_app_config(model_key[0])
++            model_error = "app '%s' doesn't provide model '%s'" % model_key
++        except LookupError:
++            model_error = "app '%s' isn't installed" % model_key[0]
++        return model_error
++
++    # Here are several functions which return CheckMessage instances for the
++    # most common usages of lazy operations throughout Django. These functions
++    # take the model that was being waited on as an (app_label, modelname)
++    # pair, the original lazy function, and its positional and keyword args as
++    # determined by extract_operation().
++
++    def field_error(model_key, func, args, keywords):
++        error_msg = (
++            "The field %(field)s was declared with a lazy reference "
++            "to '%(model)s', but %(model_error)s."
++        )
++        params = {
++            'model': '.'.join(model_key),
++            'field': keywords['field'],
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=keywords['field'], id='fields.E307')
++
++    def signal_connect_error(model_key, func, args, keywords):
++        error_msg = (
++            "%(receiver)s was connected to the '%(signal)s' signal with a "
++            "lazy reference to the sender '%(model)s', but %(model_error)s."
++        )
++        receiver = args[0]
++        # The receiver is either a function or an instance of class
++        # defining a `__call__` method.
++        if isinstance(receiver, types.FunctionType):
++            description = "The function '%s'" % receiver.__name__
++        elif isinstance(receiver, types.MethodType):
++            description = "Bound method '%s.%s'" % (receiver.__self__.__class__.__name__, receiver.__name__)
++        else:
++            description = "An instance of class '%s'" % receiver.__class__.__name__
++        signal_name = model_signals.get(func.__self__, 'unknown')
++        params = {
++            'model': '.'.join(model_key),
++            'receiver': description,
++            'signal': signal_name,
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=receiver.__module__, id='signals.E001')
++
++    def default_error(model_key, func, args, keywords):
++        error_msg = "%(op)s contains a lazy reference to %(model)s, but %(model_error)s."
++        params = {
++            'op': func,
++            'model': '.'.join(model_key),
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=func, id='models.E022')
++
++    # Maps common uses of lazy operations to corresponding error functions
++    # defined above. If a key maps to None, no error will be produced.
++    # default_error() will be used for usages that don't appear in this dict.
++    known_lazy = {
++        ('django.db.models.fields.related', 'resolve_related_class'): field_error,
++        ('django.db.models.fields.related', 'set_managed'): None,
++        ('django.dispatch.dispatcher', 'connect'): signal_connect_error,
++    }
++
++    def build_error(model_key, func, args, keywords):
++        key = (func.__module__, func.__name__)
++        error_fn = known_lazy.get(key, default_error)
++        return error_fn(model_key, func, args, keywords) if error_fn else None
++
++    return sorted(filter(None, (
++        build_error(model_key, *extract_operation(func))
++        for model_key in pending_models
++        for func in apps._pending_operations[model_key]
++    )), key=lambda error: error.msg)
++
++
++@register(Tags.models)
++def check_lazy_references(app_configs=None, **kwargs):
++    return _check_lazy_references(apps)
+diff --git a/django/core/checks/model_checks.py.backup b/django/core/checks/model_checks.py.backup
+new file mode 100644
+index 0000000000..15d9b7fd86
+--- /dev/null
++++ b/django/core/checks/model_checks.py.backup
+@@ -0,0 +1,210 @@
++import inspect
++import types
++from collections import defaultdict
++from itertools import chain
++
++from django.apps import apps
++from django.conf import settings
++from django.core.checks import Error, Tags, Warning, register
++
++
++@register(Tags.models)
++def check_all_models(app_configs=None, **kwargs):
++    db_table_models = defaultdict(list)
++    indexes = defaultdict(list)
++    constraints = defaultdict(list)
++    errors = []
++    if app_configs is None:
++        models = apps.get_models()
++    else:
++        models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
++    for model in models:
++        if model._meta.managed and not model._meta.proxy:
++            db_table_models[model._meta.db_table].append(model._meta.label)
++        if not inspect.ismethod(model.check):
++            errors.append(
++                Error(
++                    "The '%s.check()' class method is currently overridden by %r."
++                    % (model.__name__, model.check),
++                    obj=model,
++                    id='models.E020'
++                )
++            )
++        else:
++            errors.extend(model.check(**kwargs))
++        for model_index in model._meta.indexes:
++            indexes[model_index.name].append(model._meta.label)
++        for model_constraint in model._meta.constraints:
++            constraints[model_constraint.name].append(model._meta.label)
++    if settings.DATABASE_ROUTERS:
++        error_class, error_id = Warning, 'models.W035'
++        error_hint = (
++            'You have configured settings.DATABASE_ROUTERS. Verify that %s '
++            'are correctly routed to separate databases.'
++        )
++    else:
++        error_class, error_id = Error, 'models.E028'
++        error_hint = None
++    for db_table, model_labels in db_table_models.items():
++        if len(model_labels) != 1:
++            model_labels_str = ', '.join(model_labels)
++            errors.append(
++                error_class(
++                    "db_table '%s' is used by multiple models: %s."
++                    % (db_table, model_labels_str),
++                    obj=db_table,
++                    hint=(error_hint % model_labels_str) if error_hint else None,
++                    id=error_id,
++                )
++            )
++    for index_name, model_labels in indexes.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "index name '%s' is not unique %s %s." % (
++                        index_name,
++                        'for model' if len(model_labels) == 1 else 'among models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E029' if len(model_labels) == 1 else 'models.E030',
++                ),
++            )
++    for constraint_name, model_labels in constraints.items():
++        if len(model_labels) > 1:
++            model_labels = set(model_labels)
++            errors.append(
++                Error(
++                    "constraint name '%s' is not unique %s %s." % (
++                        constraint_name,
++                        'for model' if len(model_labels) == 1 else 'among models:',
++                        ', '.join(sorted(model_labels)),
++                    ),
++                    id='models.E031' if len(model_labels) == 1 else 'models.E032',
++                ),
++            )
++    return errors
++
++
++def _check_lazy_references(apps, ignore=None):
++    """
++    Ensure all lazy (i.e. string) model references have been resolved.
++
++    Lazy references are used in various places throughout Django, primarily in
++    related fields and model signals. Identify those common cases and provide
++    more helpful error messages for them.
++
++    The ignore parameter is used by StateApps to exclude swappable models from
++    this check.
++    """
++    pending_models = set(apps._pending_operations) - (ignore or set())
++
++    # Short circuit if there aren't any errors.
++    if not pending_models:
++        return []
++
++    from django.db.models import signals
++    model_signals = {
++        signal: name for name, signal in vars(signals).items()
++        if isinstance(signal, signals.ModelSignal)
++    }
++
++    def extract_operation(obj):
++        """
++        Take a callable found in Apps._pending_operations and identify the
++        original callable passed to Apps.lazy_model_operation(). If that
++        callable was a partial, return the inner, non-partial function and
++        any arguments and keyword arguments that were supplied with it.
++
++        obj is a callback defined locally in Apps.lazy_model_operation() and
++        annotated there with a `func` attribute so as to imitate a partial.
++        """
++        operation, args, keywords = obj, [], {}
++        while hasattr(operation, 'func'):
++            args.extend(getattr(operation, 'args', []))
++            keywords.update(getattr(operation, 'keywords', {}))
++            operation = operation.func
++        return operation, args, keywords
++
++    def app_model_error(model_key):
++        try:
++            apps.get_app_config(model_key[0])
++            model_error = "app '%s' doesn't provide model '%s'" % model_key
++        except LookupError:
++            model_error = "app '%s' isn't installed" % model_key[0]
++        return model_error
++
++    # Here are several functions which return CheckMessage instances for the
++    # most common usages of lazy operations throughout Django. These functions
++    # take the model that was being waited on as an (app_label, modelname)
++    # pair, the original lazy function, and its positional and keyword args as
++    # determined by extract_operation().
++
++    def field_error(model_key, func, args, keywords):
++        error_msg = (
++            "The field %(field)s was declared with a lazy reference "
++            "to '%(model)s', but %(model_error)s."
++        )
++        params = {
++            'model': '.'.join(model_key),
++            'field': keywords['field'],
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=keywords['field'], id='fields.E307')
++
++    def signal_connect_error(model_key, func, args, keywords):
++        error_msg = (
++            "%(receiver)s was connected to the '%(signal)s' signal with a "
++            "lazy reference to the sender '%(model)s', but %(model_error)s."
++        )
++        receiver = args[0]
++        # The receiver is either a function or an instance of class
++        # defining a `__call__` method.
++        if isinstance(receiver, types.FunctionType):
++            description = "The function '%s'" % receiver.__name__
++        elif isinstance(receiver, types.MethodType):
++            description = "Bound method '%s.%s'" % (receiver.__self__.__class__.__name__, receiver.__name__)
++        else:
++            description = "An instance of class '%s'" % receiver.__class__.__name__
++        signal_name = model_signals.get(func.__self__, 'unknown')
++        params = {
++            'model': '.'.join(model_key),
++            'receiver': description,
++            'signal': signal_name,
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=receiver.__module__, id='signals.E001')
++
++    def default_error(model_key, func, args, keywords):
++        error_msg = "%(op)s contains a lazy reference to %(model)s, but %(model_error)s."
++        params = {
++            'op': func,
++            'model': '.'.join(model_key),
++            'model_error': app_model_error(model_key),
++        }
++        return Error(error_msg % params, obj=func, id='models.E022')
++
++    # Maps common uses of lazy operations to corresponding error functions
++    # defined above. If a key maps to None, no error will be produced.
++    # default_error() will be used for usages that don't appear in this dict.
++    known_lazy = {
++        ('django.db.models.fields.related', 'resolve_related_class'): field_error,
++        ('django.db.models.fields.related', 'set_managed'): None,
++        ('django.dispatch.dispatcher', 'connect'): signal_connect_error,
++    }
++
++    def build_error(model_key, func, args, keywords):
++        key = (func.__module__, func.__name__)
++        error_fn = known_lazy.get(key, default_error)
++        return error_fn(model_key, func, args, keywords) if error_fn else None
++
++    return sorted(filter(None, (
++        build_error(model_key, *extract_operation(func))
++        for model_key in pending_models
++        for func in apps._pending_operations[model_key]
++    )), key=lambda error: error.msg)
++
++
++@register(Tags.models)
++def check_lazy_references(app_configs=None, **kwargs):
++    return _check_lazy_references(apps)
+diff --git a/django/db/migrations/state.py.backup b/django/db/migrations/state.py.backup
+new file mode 100644
+index 0000000000..c8cb704aee
+--- /dev/null
++++ b/django/db/migrations/state.py.backup
+@@ -0,0 +1,606 @@
++import copy
++from contextlib import contextmanager
++
++from django.apps import AppConfig
++from django.apps.registry import Apps, apps as global_apps
++from django.conf import settings
++from django.db import models
++from django.db.models.fields.related import RECURSIVE_RELATIONSHIP_CONSTANT
++from django.db.models.options import DEFAULT_NAMES, normalize_together
++from django.db.models.utils import make_model_tuple
++from django.utils.functional import cached_property
++from django.utils.module_loading import import_string
++from django.utils.version import get_docs_version
++
++from .exceptions import InvalidBasesError
++
++
++def _get_app_label_and_model_name(model, app_label=''):
++    if isinstance(model, str):
++        split = model.split('.', 1)
++        return tuple(split) if len(split) == 2 else (app_label, split[0])
++    else:
++        return model._meta.app_label, model._meta.model_name
++
++
++def _get_related_models(m):
++    """Return all models that have a direct relationship to the given model."""
++    related_models = [
++        subclass for subclass in m.__subclasses__()
++        if issubclass(subclass, models.Model)
++    ]
++    related_fields_models = set()
++    for f in m._meta.get_fields(include_parents=True, include_hidden=True):
++        if f.is_relation and f.related_model is not None and not isinstance(f.related_model, str):
++            related_fields_models.add(f.model)
++            related_models.append(f.related_model)
++    # Reverse accessors of foreign keys to proxy models are attached to their
++    # concrete proxied model.
++    opts = m._meta
++    if opts.proxy and m in related_fields_models:
++        related_models.append(opts.concrete_model)
++    return related_models
++
++
++def get_related_models_tuples(model):
++    """
++    Return a list of typical (app_label, model_name) tuples for all related
++    models for the given model.
++    """
++    return {
++        (rel_mod._meta.app_label, rel_mod._meta.model_name)
++        for rel_mod in _get_related_models(model)
++    }
++
++
++def get_related_models_recursive(model):
++    """
++    Return all models that have a direct or indirect relationship
++    to the given model.
++
++    Relationships are either defined by explicit relational fields, like
++    ForeignKey, ManyToManyField or OneToOneField, or by inheriting from another
++    model (a superclass is related to its subclasses, but not vice versa). Note,
++    however, that a model inheriting from a concrete model is also related to
++    its superclass through the implicit *_ptr OneToOneField on the subclass.
++    """
++    seen = set()
++    queue = _get_related_models(model)
++    for rel_mod in queue:
++        rel_app_label, rel_model_name = rel_mod._meta.app_label, rel_mod._meta.model_name
++        if (rel_app_label, rel_model_name) in seen:
++            continue
++        seen.add((rel_app_label, rel_model_name))
++        queue.extend(_get_related_models(rel_mod))
++    return seen - {(model._meta.app_label, model._meta.model_name)}
++
++
++class ProjectState:
++    """
++    Represent the entire project's overall state. This is the item that is
++    passed around - do it here rather than at the app level so that cross-app
++    FKs/etc. resolve properly.
++    """
++
++    def __init__(self, models=None, real_apps=None):
++        self.models = models or {}
++        # Apps to include from main registry, usually unmigrated ones
++        self.real_apps = real_apps or []
++        self.is_delayed = False
++
++    def add_model(self, model_state):
++        app_label, model_name = model_state.app_label, model_state.name_lower
++        self.models[(app_label, model_name)] = model_state
++        if 'apps' in self.__dict__:  # hasattr would cache the property
++            self.reload_model(app_label, model_name)
++
++    def remove_model(self, app_label, model_name):
++        del self.models[app_label, model_name]
++        if 'apps' in self.__dict__:  # hasattr would cache the property
++            self.apps.unregister_model(app_label, model_name)
++            # Need to do this explicitly since unregister_model() doesn't clear
++            # the cache automatically (#24513)
++            self.apps.clear_cache()
++
++    def _find_reload_model(self, app_label, model_name, delay=False):
++        if delay:
++            self.is_delayed = True
++
++        related_models = set()
++
++        try:
++            old_model = self.apps.get_model(app_label, model_name)
++        except LookupError:
++            pass
++        else:
++            # Get all relations to and from the old model before reloading,
++            # as _meta.apps may change
++            if delay:
++                related_models = get_related_models_tuples(old_model)
++            else:
++                related_models = get_related_models_recursive(old_model)
++
++        # Get all outgoing references from the model to be rendered
++        model_state = self.models[(app_label, model_name)]
++        # Directly related models are the models pointed to by ForeignKeys,
++        # OneToOneFields, and ManyToManyFields.
++        direct_related_models = set()
++        for field in model_state.fields.values():
++            if field.is_relation:
++                if field.remote_field.model == RECURSIVE_RELATIONSHIP_CONSTANT:
++                    continue
++                rel_app_label, rel_model_name = _get_app_label_and_model_name(field.related_model, app_label)
++                direct_related_models.add((rel_app_label, rel_model_name.lower()))
++
++        # For all direct related models recursively get all related models.
++        related_models.update(direct_related_models)
++        for rel_app_label, rel_model_name in direct_related_models:
++            try:
++                rel_model = self.apps.get_model(rel_app_label, rel_model_name)
++            except LookupError:
++                pass
++            else:
++                if delay:
++                    related_models.update(get_related_models_tuples(rel_model))
++                else:
++                    related_models.update(get_related_models_recursive(rel_model))
++
++        # Include the model itself
++        related_models.add((app_label, model_name))
++
++        return related_models
++
++    def reload_model(self, app_label, model_name, delay=False):
++        if 'apps' in self.__dict__:  # hasattr would cache the property
++            related_models = self._find_reload_model(app_label, model_name, delay)
++            self._reload(related_models)
++
++    def reload_models(self, models, delay=True):
++        if 'apps' in self.__dict__:  # hasattr would cache the property
++            related_models = set()
++            for app_label, model_name in models:
++                related_models.update(self._find_reload_model(app_label, model_name, delay))
++            self._reload(related_models)
++
++    def _reload(self, related_models):
++        # Unregister all related models
++        with self.apps.bulk_update():
++            for rel_app_label, rel_model_name in related_models:
++                self.apps.unregister_model(rel_app_label, rel_model_name)
++
++        states_to_be_rendered = []
++        # Gather all models states of those models that will be rerendered.
++        # This includes:
++        # 1. All related models of unmigrated apps
++        for model_state in self.apps.real_models:
++            if (model_state.app_label, model_state.name_lower) in related_models:
++                states_to_be_rendered.append(model_state)
++
++        # 2. All related models of migrated apps
++        for rel_app_label, rel_model_name in related_models:
++            try:
++                model_state = self.models[rel_app_label, rel_model_name]
++            except KeyError:
++                pass
++            else:
++                states_to_be_rendered.append(model_state)
++
++        # Render all models
++        self.apps.render_multiple(states_to_be_rendered)
++
++    def clone(self):
++        """Return an exact copy of this ProjectState."""
++        new_state = ProjectState(
++            models={k: v.clone() for k, v in self.models.items()},
++            real_apps=self.real_apps,
++        )
++        if 'apps' in self.__dict__:
++            new_state.apps = self.apps.clone()
++        new_state.is_delayed = self.is_delayed
++        return new_state
++
++    def clear_delayed_apps_cache(self):
++        if self.is_delayed and 'apps' in self.__dict__:
++            del self.__dict__['apps']
++
++    @cached_property
++    def apps(self):
++        return StateApps(self.real_apps, self.models)
++
++    @property
++    def concrete_apps(self):
++        self.apps = StateApps(self.real_apps, self.models, ignore_swappable=True)
++        return self.apps
++
++    @classmethod
++    def from_apps(cls, apps):
++        """Take an Apps and return a ProjectState matching it."""
++        app_models = {}
++        for model in apps.get_models(include_swapped=True):
++            model_state = ModelState.from_model(model)
++            app_models[(model_state.app_label, model_state.name_lower)] = model_state
++        return cls(app_models)
++
++    def __eq__(self, other):
++        return self.models == other.models and set(self.real_apps) == set(other.real_apps)
++
++
++class AppConfigStub(AppConfig):
++    """Stub of an AppConfig. Only provides a label and a dict of models."""
++    # Not used, but required by AppConfig.__init__
++    path = ''
++
++    def __init__(self, label):
++        self.label = label
++        # App-label and app-name are not the same thing, so technically passing
++        # in the label here is wrong. In practice, migrations don't care about
++        # the app name, but we need something unique, and the label works fine.
++        super().__init__(label, None)
++
++    def import_models(self):
++        self.models = self.apps.all_models[self.label]
++
++
++class StateApps(Apps):
++    """
++    Subclass of the global Apps registry class to better handle dynamic model
++    additions and removals.
++    """
++    def __init__(self, real_apps, models, ignore_swappable=False):
++        # Any apps in self.real_apps should have all their models included
++        # in the render. We don't use the original model instances as there
++        # are some variables that refer to the Apps object.
++        # FKs/M2Ms from real apps are also not included as they just
++        # mess things up with partial states (due to lack of dependencies)
++        self.real_models = []
++        for app_label in real_apps:
++            app = global_apps.get_app_config(app_label)
++            for model in app.get_models():
++                self.real_models.append(ModelState.from_model(model, exclude_rels=True))
++        # Populate the app registry with a stub for each application.
++        app_labels = {model_state.app_label for model_state in models.values()}
++        app_configs = [AppConfigStub(label) for label in sorted([*real_apps, *app_labels])]
++        super().__init__(app_configs)
++
++        # These locks get in the way of copying as implemented in clone(),
++        # which is called whenever Django duplicates a StateApps before
++        # updating it.
++        self._lock = None
++        self.ready_event = None
++
++        self.render_multiple([*models.values(), *self.real_models])
++
++        # There shouldn't be any operations pending at this point.
++        from django.core.checks.model_checks import _check_lazy_references
++        ignore = {make_model_tuple(settings.AUTH_USER_MODEL)} if ignore_swappable else set()
++        errors = _check_lazy_references(self, ignore=ignore)
++        if errors:
++            raise ValueError("\n".join(error.msg for error in errors))
++
++    @contextmanager
++    def bulk_update(self):
++        # Avoid clearing each model's cache for each change. Instead, clear
++        # all caches when we're finished updating the model instances.
++        ready = self.ready
++        self.ready = False
++        try:
++            yield
++        finally:
++            self.ready = ready
++            self.clear_cache()
++
++    def render_multiple(self, model_states):
++        # We keep trying to render the models in a loop, ignoring invalid
++        # base errors, until the size of the unrendered models doesn't
++        # decrease by at least one, meaning there's a base dependency loop/
++        # missing base.
++        if not model_states:
++            return
++        # Prevent that all model caches are expired for each render.
++        with self.bulk_update():
++            unrendered_models = model_states
++            while unrendered_models:
++                new_unrendered_models = []
++                for model in unrendered_models:
++                    try:
++                        model.render(self)
++                    except InvalidBasesError:
++                        new_unrendered_models.append(model)
++                if len(new_unrendered_models) == len(unrendered_models):
++                    raise InvalidBasesError(
++                        "Cannot resolve bases for %r\nThis can happen if you are inheriting models from an "
++                        "app with migrations (e.g. contrib.auth)\n in an app with no migrations; see "
++                        "https://docs.djangoproject.com/en/%s/topics/migrations/#dependencies "
++                        "for more" % (new_unrendered_models, get_docs_version())
++                    )
++                unrendered_models = new_unrendered_models
++
++    def clone(self):
++        """Return a clone of this registry."""
++        clone = StateApps([], {})
++        clone.all_models = copy.deepcopy(self.all_models)
++        clone.app_configs = copy.deepcopy(self.app_configs)
++        # Set the pointer to the correct app registry.
++        for app_config in clone.app_configs.values():
++            app_config.apps = clone
++        # No need to actually clone them, they'll never change
++        clone.real_models = self.real_models
++        return clone
++
++    def register_model(self, app_label, model):
++        self.all_models[app_label][model._meta.model_name] = model
++        if app_label not in self.app_configs:
++            self.app_configs[app_label] = AppConfigStub(app_label)
++            self.app_configs[app_label].apps = self
++            self.app_configs[app_label].models = {}
++        self.app_configs[app_label].models[model._meta.model_name] = model
++        self.do_pending_operations(model)
++        self.clear_cache()
++
++    def unregister_model(self, app_label, model_name):
++        try:
++            del self.all_models[app_label][model_name]
++            del self.app_configs[app_label].models[model_name]
++        except KeyError:
++            pass
++
++
++class ModelState:
++    """
++    Represent a Django Model. Don't use the actual Model class as it's not
++    designed to have its options changed - instead, mutate this one and then
++    render it into a Model as required.
++
++    Note that while you are allowed to mutate .fields, you are not allowed
++    to mutate the Field instances inside there themselves - you must instead
++    assign new ones, as these are not detached during a clone.
++    """
++
++    def __init__(self, app_label, name, fields, options=None, bases=None, managers=None):
++        self.app_label = app_label
++        self.name = name
++        self.fields = dict(fields)
++        self.options = options or {}
++        self.options.setdefault('indexes', [])
++        self.options.setdefault('constraints', [])
++        self.bases = bases or (models.Model,)
++        self.managers = managers or []
++        for name, field in self.fields.items():
++            # Sanity-check that fields are NOT already bound to a model.
++            if hasattr(field, 'model'):
++                raise ValueError(
++                    'ModelState.fields cannot be bound to a model - "%s" is.' % name
++                )
++            # Sanity-check that relation fields are NOT referring to a model class.
++            if field.is_relation and hasattr(field.related_model, '_meta'):
++                raise ValueError(
++                    'ModelState.fields cannot refer to a model class - "%s.to" does. '
++                    'Use a string reference instead.' % name
++                )
++            if field.many_to_many and hasattr(field.remote_field.through, '_meta'):
++                raise ValueError(
++                    'ModelState.fields cannot refer to a model class - "%s.through" does. '
++                    'Use a string reference instead.' % name
++                )
++        # Sanity-check that indexes have their name set.
++        for index in self.options['indexes']:
++            if not index.name:
++                raise ValueError(
++                    "Indexes passed to ModelState require a name attribute. "
++                    "%r doesn't have one." % index
++                )
++
++    @cached_property
++    def name_lower(self):
++        return self.name.lower()
++
++    @classmethod
++    def from_model(cls, model, exclude_rels=False):
++        """Given a model, return a ModelState representing it."""
++        # Deconstruct the fields
++        fields = []
++        for field in model._meta.local_fields:
++            if getattr(field, "remote_field", None) and exclude_rels:
++                continue
++            if isinstance(field, models.OrderWrt):
++                continue
++            name = field.name
++            try:
++                fields.append((name, field.clone()))
++            except TypeError as e:
++                raise TypeError("Couldn't reconstruct field %s on %s: %s" % (
++                    name,
++                    model._meta.label,
++                    e,
++                ))
++        if not exclude_rels:
++            for field in model._meta.local_many_to_many:
++                name = field.name
++                try:
++                    fields.append((name, field.clone()))
++                except TypeError as e:
++                    raise TypeError("Couldn't reconstruct m2m field %s on %s: %s" % (
++                        name,
++                        model._meta.object_name,
++                        e,
++                    ))
++        # Extract the options
++        options = {}
++        for name in DEFAULT_NAMES:
++            # Ignore some special options
++            if name in ["apps", "app_label"]:
++                continue
++            elif name in model._meta.original_attrs:
++                if name == "unique_together":
++                    ut = model._meta.original_attrs["unique_together"]
++                    options[name] = set(normalize_together(ut))
++                elif name == "index_together":
++                    it = model._meta.original_attrs["index_together"]
++                    options[name] = set(normalize_together(it))
++                elif name == "indexes":
++                    indexes = [idx.clone() for idx in model._meta.indexes]
++                    for index in indexes:
++                        if not index.name:
++                            index.set_name_with_model(model)
++                    options['indexes'] = indexes
++                elif name == 'constraints':
++                    options['constraints'] = [con.clone() for con in model._meta.constraints]
++                else:
++                    options[name] = model._meta.original_attrs[name]
++        # If we're ignoring relationships, remove all field-listing model
++        # options (that option basically just means "make a stub model")
++        if exclude_rels:
++            for key in ["unique_together", "index_together", "order_with_respect_to"]:
++                if key in options:
++                    del options[key]
++        # Private fields are ignored, so remove options that refer to them.
++        elif options.get('order_with_respect_to') in {field.name for field in model._meta.private_fields}:
++            del options['order_with_respect_to']
++
++        def flatten_bases(model):
++            bases = []
++            for base in model.__bases__:
++                if hasattr(base, "_meta") and base._meta.abstract:
++                    bases.extend(flatten_bases(base))
++                else:
++                    bases.append(base)
++            return bases
++
++        # We can't rely on __mro__ directly because we only want to flatten
++        # abstract models and not the whole tree. However by recursing on
++        # __bases__ we may end up with duplicates and ordering issues, we
++        # therefore discard any duplicates and reorder the bases according
++        # to their index in the MRO.
++        flattened_bases = sorted(set(flatten_bases(model)), key=lambda x: model.__mro__.index(x))
++
++        # Make our record
++        bases = tuple(
++            (
++                base._meta.label_lower
++                if hasattr(base, "_meta") else
++                base
++            )
++            for base in flattened_bases
++        )
++        # Ensure at least one base inherits from models.Model
++        if not any((isinstance(base, str) or issubclass(base, models.Model)) for base in bases):
++            bases = (models.Model,)
++
++        managers = []
++        manager_names = set()
++        default_manager_shim = None
++        for manager in model._meta.managers:
++            if manager.name in manager_names:
++                # Skip overridden managers.
++                continue
++            elif manager.use_in_migrations:
++                # Copy managers usable in migrations.
++                new_manager = copy.copy(manager)
++                new_manager._set_creation_counter()
++            elif manager is model._base_manager or manager is model._default_manager:
++                # Shim custom managers used as default and base managers.
++                new_manager = models.Manager()
++                new_manager.model = manager.model
++                new_manager.name = manager.name
++                if manager is model._default_manager:
++                    default_manager_shim = new_manager
++            else:
++                continue
++            manager_names.add(manager.name)
++            managers.append((manager.name, new_manager))
++
++        # Ignore a shimmed default manager called objects if it's the only one.
++        if managers == [('objects', default_manager_shim)]:
++            managers = []
++
++        # Construct the new ModelState
++        return cls(
++            model._meta.app_label,
++            model._meta.object_name,
++            fields,
++            options,
++            bases,
++            managers,
++        )
++
++    def construct_managers(self):
++        """Deep-clone the managers using deconstruction."""
++        # Sort all managers by their creation counter
++        sorted_managers = sorted(self.managers, key=lambda v: v[1].creation_counter)
++        for mgr_name, manager in sorted_managers:
++            as_manager, manager_path, qs_path, args, kwargs = manager.deconstruct()
++            if as_manager:
++                qs_class = import_string(qs_path)
++                yield mgr_name, qs_class.as_manager()
++            else:
++                manager_class = import_string(manager_path)
++                yield mgr_name, manager_class(*args, **kwargs)
++
++    def clone(self):
++        """Return an exact copy of this ModelState."""
++        return self.__class__(
++            app_label=self.app_label,
++            name=self.name,
++            fields=dict(self.fields),
++            # Since options are shallow-copied here, operations such as
++            # AddIndex must replace their option (e.g 'indexes') rather
++            # than mutating it.
++            options=dict(self.options),
++            bases=self.bases,
++            managers=list(self.managers),
++        )
++
++    def render(self, apps):
++        """Create a Model object from our current state into the given apps."""
++        # First, make a Meta object
++        meta_contents = {'app_label': self.app_label, 'apps': apps, **self.options}
++        meta = type("Meta", (), meta_contents)
++        # Then, work out our bases
++        try:
++            bases = tuple(
++                (apps.get_model(base) if isinstance(base, str) else base)
++                for base in self.bases
++            )
++        except LookupError:
++            raise InvalidBasesError("Cannot resolve one or more bases from %r" % (self.bases,))
++        # Clone fields for the body, add other bits.
++        body = {name: field.clone() for name, field in self.fields.items()}
++        body['Meta'] = meta
++        body['__module__'] = "__fake__"
++
++        # Restore managers
++        body.update(self.construct_managers())
++        # Then, make a Model object (apps.register_model is called in __new__)
++        return type(self.name, bases, body)
++
++    def get_index_by_name(self, name):
++        for index in self.options['indexes']:
++            if index.name == name:
++                return index
++        raise ValueError("No index named %s on model %s" % (name, self.name))
++
++    def get_constraint_by_name(self, name):
++        for constraint in self.options['constraints']:
++            if constraint.name == name:
++                return constraint
++        raise ValueError('No constraint named %s on model %s' % (name, self.name))
++
++    def __repr__(self):
++        return "<%s: '%s.%s'>" % (self.__class__.__name__, self.app_label, self.name)
++
++    def __eq__(self, other):
++        return (
++            (self.app_label == other.app_label) and
++            (self.name == other.name) and
++            (len(self.fields) == len(other.fields)) and
++            all(
++                k1 == k2 and f1.deconstruct()[1:] == f2.deconstruct()[1:]
++                for (k1, f1), (k2, f2) in zip(
++                    sorted(self.fields.items()),
++                    sorted(other.fields.items()),
++                )
++            ) and
++            (self.options == other.options) and
++            (self.bases == other.bases) and
++            (self.managers == other.managers)
++        )
+diff --git a/django/db/models/utils.py b/django/db/models/utils.py
+index 989667dc8c..fff1300c93 100644
+--- a/django/db/models/utils.py
++++ b/django/db/models/utils.py
+@@ -9,6 +9,14 @@ def make_model_tuple(model):
+             model_tuple = model
+         elif isinstance(model, str):
+             app_label, model_name = model.split(".")
++            # Try to find the actual registered app label case-insensitively
++            try:
++                from django.apps import apps
++                app_config = apps.get_app_config(app_label)
++                app_label = app_config.label
++            except (LookupError, ImportError):
++                # App not found yet, use as-is
++                pass
+             model_tuple = app_label, model_name.lower()
+         else:
+             model_tuple = model._meta.app_label, model._meta.model_name
+diff --git a/test_app_model_error.py b/test_app_model_error.py
+new file mode 100644
+index 0000000000..eb6e2412df
+--- /dev/null
++++ b/test_app_model_error.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++"""
++Test the app_model_error function directly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++
++print("Testing app_model_error logic directly...")
++
++def app_model_error(model_key):
++    try:
++        apps.get_app_config(model_key[0])
++        model_error = "app '%s' doesn't provide model '%s'" % model_key
++    except LookupError:
++        model_error = "app '%s' isn't installed" % model_key[0]
++    return model_error
++
++# Test with the correct case
++model_key = ('DJ_RegLogin', 'category')
++error = app_model_error(model_key)
++print(f"Error for ('DJ_RegLogin', 'category'): {error}")
++
++# Test with lowercase app label
++model_key = ('dj_reglogin', 'category')
++error = app_model_error(model_key)
++print(f"Error for ('dj_reglogin', 'category'): {error}")
++
++# Test with non-existent model
++model_key = ('dj_reglogin', 'nonexistent')
++error = app_model_error(model_key)
++print(f"Error for ('dj_reglogin', 'nonexistent'): {error}")
++
++# Test with non-existent app
++model_key = ('nonexistentapp', 'category')
++error = app_model_error(model_key)
++print(f"Error for ('nonexistentapp', 'category'): {error}")
++
+diff --git a/test_case_sensitive_app_lookup.py b/test_case_sensitive_app_lookup.py
+new file mode 100644
+index 0000000000..003fa4ca05
+--- /dev/null
++++ b/test_case_sensitive_app_lookup.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the case-sensitive app label issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',  # Mixed case app name
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db import models
++
++# Test the issue
++try:
++    # This should work - getting the app config with the correct case
++    app_config = apps.get_app_config('DJ_RegLogin')
++    print(f"Found app config with correct case: {app_config.label}")
++except LookupError as e:
++    print(f"Failed to find app config with correct case: {e}")
++
++try:
++    # This should also work but currently fails - getting the app config with lowercase
++    app_config = apps.get_app_config('dj_reglogin')
++    print(f"Found app config with lowercase: {app_config.label}")
++except LookupError as e:
++    print(f"Failed to find app config with lowercase: {e}")
++
++# Test the foreign key issue that happens during makemigrations
++print("\nTesting foreign key resolution...")
++
++# Simulate what happens when a foreign key references 'dj_reglogin.category'
++from django.db.models.utils import make_model_tuple
++
++try:
++    model_tuple = make_model_tuple('dj_reglogin.category')
++    print(f"make_model_tuple created: {model_tuple}")
++    
++    # This is what happens internally when resolving the lazy reference
++    app_config = apps.get_app_config(model_tuple[0])  # model_tuple[0] is 'dj_reglogin'
++    print(f"Resolved app config: {app_config.label}")
++    
++except Exception as e:
++    print(f"Failed to resolve foreign key reference: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..7a23f768df
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++"""
++Comprehensive test of the case-insensitive app label fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',  # Mixed case app name
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.models.utils import make_model_tuple
++from django.core.management import call_command
++
++print("=== Comprehensive Test Results ===")
++
++# Test 1: make_model_tuple with various cases
++print("\n1. Testing make_model_tuple with various app label cases:")
++test_cases = [
++    'DJ_RegLogin.category',  # Correct case
++    'dj_reglogin.category',  # Lowercase
++    'DJ_REGLOGIN.category',  # Uppercase
++    'Dj_RegLogin.category',  # Mixed case
++]
++
++for case in test_cases:
++    try:
++        result = make_model_tuple(case)
++        print(f"  {case} -> {result}")
++    except Exception as e:
++        print(f"  {case} -> ERROR: {e}")
++
++# Test 2: App config lookups
++print("\n2. Testing app config lookups:")
++lookup_cases = ['DJ_RegLogin', 'dj_reglogin', 'DJ_REGLOGIN']
++
++for case in lookup_cases:
++    try:
++        config = apps.get_app_config(case)
++        print(f"  get_app_config('{case}') -> {config.label}")
++    except Exception as e:
++        print(f"  get_app_config('{case}') -> ERROR: {e}")
++
++# Test 3: Migration generation
++print("\n3. Testing migration generation:")
++try:
++    from io import StringIO
++    out = StringIO()
++    call_command('makemigrations', 'DJ_RegLogin', dry_run=True, stdout=out, verbosity=1)
++    output = out.getvalue()
++    print("  SUCCESS Migration generation successful")
++    for line in output.split('\n'):
++        if line.strip():
++            print(f"    {line}")
++except Exception as e:
++    print(f"  FAILED Migration generation failed: {e}")
++
++# Test 4: Model access
++print("\n4. Testing model access:")
++model_access_cases = [
++    ('DJ_RegLogin', 'Category'),
++    ('dj_reglogin', 'Category'),
++    ('DJ_RegLogin', 'Content'),
++    ('dj_reglogin', 'Content'),
++]
++
++for app_label, model_name in model_access_cases:
++    try:
++        model = apps.get_model(app_label, model_name)
++        print(f"  get_model('{app_label}', '{model_name}') -> {model.__name__}")
++    except Exception as e:
++        print(f"  get_model('{app_label}', '{model_name}') -> ERROR: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_direct_check.py b/test_direct_check.py
+new file mode 100644
+index 0000000000..e8b574b2fc
+--- /dev/null
++++ b/test_direct_check.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python
++"""
++Test to directly test the lazy reference check.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.core.checks.model_checks import _check_lazy_references
++
++print("Testing direct lazy reference check...")
++
++# Create a mock pending operation for 'dj_reglogin.category'
++model_key = ('dj_reglogin', 'category')
++apps._pending_operations[model_key] = [lambda model: None]
++
++# Run the check
++errors = _check_lazy_references(apps)
++print(f"Errors: {errors}")
++
++# Clear the pending operation
++del apps._pending_operations[model_key]
++
+diff --git a/test_existing_lowercase.py b/test_existing_lowercase.py
+new file mode 100644
+index 0000000000..1f338c9aa1
+--- /dev/null
++++ b/test_existing_lowercase.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++"""
++Test that the fix doesn't break existing lowercase app names.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings with a lowercase app
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',  # Existing lowercase app
++            'django.contrib.auth',        # Existing lowercase app
++            'DJ_RegLogin',               # Mixed case app
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.models.utils import make_model_tuple
++
++print("=== Testing Existing Lowercase Apps ===")
++
++# Test existing lowercase apps still work
++print("\n1. Testing existing lowercase apps:")
++lowercase_tests = [
++    'contenttypes.contenttype',  # Should work normally
++    'auth.user',               # Should work normally
++]
++
++for case in lowercase_tests:
++    try:
++        result = make_model_tuple(case)
++        print(f"  {case} -> {result}")
++    except Exception as e:
++        print(f"  {case} -> ERROR: {e}")
++
++# Test that the mixed-case app still works
++print("\n2. Testing mixed-case app still works:")
++mixed_tests = [
++    'dj_reglogin.category',  # Should normalize to DJ_RegLogin
++    'DJ_RegLogin.category',  # Should stay as DJ_RegLogin
++]
++
++for case in mixed_tests:
++    try:
++        result = make_model_tuple(case)
++        print(f"  {case} -> {result}")
++    except Exception as e:
++        print(f"  {case} -> ERROR: {e}")
++
++print("\n=== Test completed successfully ===")
+diff --git a/test_foreign_key_migration.py b/test_foreign_key_migration.py
+new file mode 100644
+index 0000000000..edad53913b
+--- /dev/null
++++ b/test_foreign_key_migration.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the original foreign key migration issue with mixed-case app names.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',  # Mixed case app name like in the PR
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db import connection
++
++print("Testing foreign key with mixed-case app name...")
++
++# Get the existing models from the app
++Category = apps.get_model('DJ_RegLogin', 'Category')
++
++# Create a Content model with foreign key using lowercase app reference
++from django.db import models
++
++class Content(models.Model):
++    title = models.CharField(max_length=100, unique=True)
++    # This is the critical part - referencing the model with lowercase app name
++    category = models.ForeignKey('dj_reglogin.category', on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'DJ_RegLogin'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    # First create the Category table
++    schema_editor.create_model(Category)
++    # Then create the Content table (this will resolve the foreign key)
++    schema_editor.create_model(Content)
++
++print("Successfully created Content model with foreign key using lowercase app reference!")
++
++# Test that we can access the foreign key field
++content_field = Content._meta.get_field('category')
++print(f"Foreign key field: {content_field}")
++print(f"Related model: {content_field.related_model}")
++
++print("All tests passed!")
+diff --git a/test_full_django_startup.py b/test_full_django_startup.py
+new file mode 100644
+index 0000000000..7645f02806
+--- /dev/null
++++ b/test_full_django_startup.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++"""
++Test script that mimics Django's full startup process.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++print("Django setup completed!")
++
++# Now let's try to create migrations which should trigger the lazy resolution
++print("Testing makemigrations...")
++try:
++    from io import StringIO
++    out = StringIO()
++    call_command('makemigrations', 'DJ_RegLogin', dry_run=True, stdout=out, verbosity=2)
++    output = out.getvalue()
++    print("Makemigrations output:")
++    print(output)
++    print("Successfully generated migrations!")
++except Exception as e:
++    print(f"Failed to generate migrations: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("Test completed!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..90c16c24f5
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python
++"""
++Test the exact scenario from the PR description.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings exactly as in PR
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',  # Exact case from PR
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'django.contrib.messages',
++            'django.contrib.staticfiles',
++            'django.contrib.sites',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import call_command
++
++print("=== PR Scenario Test ===")
++print("Testing the exact scenario from the PR description...")
++
++# Test makemigrations - this was failing in the PR
++try:
++    from io import StringIO
++    out = StringIO()
++    call_command('makemigrations', 'DJ_RegLogin', dry_run=True, stdout=out, verbosity=1)
++    output = out.getvalue()
++    print("SUCCESS: makemigrations completed without error!")
++    print("Migration output:")
++    for line in output.split('\n'):
++        if line.strip():
++            print(f"  {line}")
++except Exception as e:
++    print(f"FAILED: makemigrations failed with: {e}")
++
++print("\n=== PR Scenario Test Completed ===")
+diff --git a/test_simple_lazy_resolution.py b/test_simple_lazy_resolution.py
+new file mode 100644
+index 0000000000..8e11aa1cb8
+--- /dev/null
++++ b/test_simple_lazy_resolution.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++"""
++Test script to debug the lazy resolution step by step.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.models.utils import make_model_tuple
++from django.db.models.fields.related import lazy_related_operation
++
++print("Testing lazy related operation step by step...")
++
++# Check that the app is properly registered
++try:
++    app_config = apps.get_app_config('DJ_RegLogin')
++    print(f"Found app config: {app_config.label}")
++except Exception as e:
++    print(f"Failed to get app config: {e}")
++
++# Check that the model is properly registered
++try:
++    Category = apps.get_model('DJ_RegLogin', 'Category')
++    print(f"Found Category model: {Category}")
++except Exception as e:
++    print(f"Failed to get Category model: {e}")
++
++# Test make_model_tuple
++model_tuple = make_model_tuple('dj_reglogin.category')
++print(f"make_model_tuple result: {model_tuple}")
++
++# Test get_app_config with lowercase (should work with our fix)
++try:
++    app_config = apps.get_app_config('dj_reglogin')
++    print(f"Found app config with lowercase: {app_config.label}")
++except Exception as e:
++    print(f"Failed to get app config with lowercase: {e}")
++
++# Test get_model with lowercase
++try:
++    Category = apps.get_model('dj_reglogin', 'Category')
++    print(f"Found Category model with lowercase app: {Category}")
++except Exception as e:
++    print(f"Failed to get Category model with lowercase app: {e}")
++
++print("Lazy resolution debugging complete!")
+diff --git a/test_stateapps_direct.py b/test_stateapps_direct.py
+new file mode 100644
+index 0000000000..7da71b27c5
+--- /dev/null
++++ b/test_stateapps_direct.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++"""
++Test StateApps directly to debug the issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.migrations.state import StateApps, ModelState
++
++print("Testing StateApps directly...")
++
++# Get the Category model and create a ModelState for it
++category_model = apps.get_model('DJ_RegLogin', 'Category')
++category_state = ModelState.from_model(category_model)
++
++# Get the Content model and create a ModelState for it  
++content_model = apps.get_model('DJ_RegLogin', 'Content')
++content_state = ModelState.from_model(content_model)
++
++model_states = {
++    'DJ_RegLogin.category': category_state,
++    'DJ_RegLogin.content': content_state,
++}
++
++print(f"Content state fields: {content_state.fields}")
++print(f"Category state fields: {category_state.fields}")
++
++# Create StateApps without passing real_apps to avoid duplicate
++try:
++    state_apps = StateApps([], model_states)
++    print("StateApps created successfully!")
++    print(f"StateApps app_configs: {list(state_apps.app_configs.keys())}")
++    
++    # Test the specific lookup that's failing
++    try:
++        app_config = state_apps.get_app_config('DJ_RegLogin')
++        print(f"Found app config with correct case: {app_config.label}")
++    except Exception as e:
++        print(f"Failed to get app config with correct case: {e}")
++    
++    try:
++        app_config = state_apps.get_app_config('dj_reglogin')
++        print(f"Found app config with lowercase: {app_config.label}")
++    except Exception as e:
++        print(f"Failed to get app config with lowercase: {e}")
++    
++    try:
++        model = state_apps.get_model('DJ_RegLogin', 'category')
++        print(f"Found model with correct case: {model}")
++    except Exception as e:
++        print(f"Failed to get model with correct case: {e}")
++    
++    try:
++        model = state_apps.get_model('dj_reglogin', 'category')
++        print(f"Found model with lowercase app: {model}")
++    except Exception as e:
++        print(f"Failed to get model with lowercase app: {e}")
++        
++except Exception as e:
++    print(f"Failed to create StateApps: {e}")
++    import traceback
++    traceback.print_exc()
++
+diff --git a/test_stateapps_lookup.py b/test_stateapps_lookup.py
+new file mode 100644
+index 0000000000..da01cfe40d
+--- /dev/null
++++ b/test_stateapps_lookup.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++"""
++Test the case-insensitive lookup directly in StateApps.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'DJ_RegLogin',
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.apps import apps
++from django.db.migrations.state import StateApps, ModelState
++
++print("Testing case-insensitive lookup in StateApps...")
++
++# Get the Category model and create a ModelState for it
++category_model = apps.get_model('DJ_RegLogin', 'Category')
++category_state = ModelState.from_model(category_model)
++
++model_states = {
++    'DJ_RegLogin.category': category_state,
++}
++
++# Create a StateApps instance manually to test the lookup
++try:
++    # Create minimal StateApps without the problematic lazy reference check
++    state_apps = object.__new__(StateApps)
++    state_apps.real_models = []
++    
++    # Create app configs manually
++    from django.db.migrations.state import AppConfigStub
++    app_labels = {model_state.app_label for model_state in model_states.values()}
++    app_configs = [AppConfigStub(label) for label in sorted(app_labels)]
++    
++    # Initialize the base Apps class
++    from django.apps.registry import Apps
++    Apps.__init__(state_apps, app_configs)
++    
++    # Set up other required attributes
++    state_apps._lock = None
++    state_apps.ready_event = None
++    state_apps.render_multiple([*model_states.values(), *state_apps.real_models])
++    
++    print("StateApps created manually!")
++    print(f"StateApps app_configs: {list(state_apps.app_configs.keys())}")
++    
++    # Test the case-insensitive lookup
++    try:
++        app_config = state_apps.get_app_config('DJ_RegLogin')
++        print(f"Found app config with correct case: {app_config.label}")
++    except Exception as e:
++        print(f"Failed to get app config with correct case: {e}")
++    
++    try:
++        app_config = state_apps.get_app_config('dj_reglogin')
++        print(f"Found app config with lowercase: {app_config.label}")
++    except Exception as e:
++        print(f"Failed to get app config with lowercase: {e}")
++        
++except Exception as e:
++    print(f"Failed: {e}")
++    import traceback
++    traceback.print_exc()
++

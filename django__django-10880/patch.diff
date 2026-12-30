@@ -1,0 +1,437 @@
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index ac0b62d0bf..ea88c54b0d 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -68,7 +68,7 @@ class Aggregate(Func):
+         return []
+ 
+     def as_sql(self, compiler, connection, **extra_context):
+-        extra_context['distinct'] = 'DISTINCT' if self.distinct else ''
++        extra_context['distinct'] = 'DISTINCT ' if self.distinct else ''
+         if self.filter:
+             if connection.features.supports_aggregate_filter_clause:
+                 filter_sql, filter_params = self.filter.as_sql(compiler, connection)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..5972b7b921
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,78 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Case, When, Value, IntegerField, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    is_active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def get_sql(queryset):
++    from django.db.models.sql.compiler import SQLCompiler
++    query = queryset.query
++    compiler = SQLCompiler(query, connection, 'default')
++    sql, params = compiler.as_sql()
++    return sql, params
++
++print("=== FINAL VERIFICATION ===")
++
++# Test the exact scenario from the PR description
++print("Testing: Count annotation with Case condition and distinct=True")
++queryset = TestModel.objects.annotate(
++    test_count=Count(
++        Case(
++            When(Q(is_active=True), then=Value(1)),
++            output_field=IntegerField()
++        ),
++        distinct=True
++    )
++)
++sql, params = get_sql(queryset)
++print("Generated SQL:")
++print(sql)
++
++# Check for the specific bug pattern mentioned in PR
++if 'DISTINCTCASE' in sql:
++    print("FAILED: Still contains 'DISTINCTCASE' (missing space)")
++    exit(1)
++elif 'DISTINCT CASE' in sql:
++    print("SUCCESS: Contains 'DISTINCT CASE' (proper spacing)")
++else:
++    print("UNEXPECTED: DISTINCT pattern not found as expected")
++    exit(1)
++
++# Verify no trailing spaces cause issues
++if 'DISTINCT  ' in sql:  # double space
++    print("WARNING: Double space detected after DISTINCT")
++
++print("\n=== VERIFICATION PASSED ===")
++print("The PR issue has been successfully fixed!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..34e8f2e603
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,70 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Case, When, Value, IntegerField, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    is_active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the problematic query
++from django.db.models import Count, Case, When, Value, IntegerField
++
++# Create a queryset with Count, Case, and distinct=True
++queryset = TestModel.objects.annotate(
++    test_count=Count(
++        Case(
++            When(Q(is_active=True), then=Value(1)),
++            output_field=IntegerField()
++        ),
++        distinct=True
++    )
++)
++
++# Get the SQL that will be generated
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++query = queryset.query
++compiler = SQLCompiler(query, connection, 'default')
++sql, params = compiler.as_sql()
++
++print("Generated SQL:")
++print(sql)
++print("Parameters:", params)
++
++# Check for the bug - there should be a space after DISTINCT
++if 'DISTINCTCASE' in sql:
++    print("\n❌ BUG CONFIRMED: Missing space after DISTINCT")
++    print("Found 'DISTINCTCASE' instead of 'DISTINCT CASE'")
++else:
++    print("\n✅ No bug found: SQL looks correct")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..125d350a7e
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,81 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Case, When, Value, IntegerField, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    is_active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def get_sql(queryset):
++    from django.db.models.sql.compiler import SQLCompiler
++    query = queryset.query
++    compiler = SQLCompiler(query, connection, 'default')
++    sql, params = compiler.as_sql()
++    return sql, params
++
++# Test the original issue
++print("Testing Count with Case and distinct=True...")
++queryset = TestModel.objects.annotate(
++    test_count=Count(
++        Case(
++            When(Q(is_active=True), then=Value(1)),
++            output_field=IntegerField()
++        ),
++        distinct=True
++    )
++)
++sql, params = get_sql(queryset)
++print("Generated SQL:")
++print(sql)
++
++if 'DISTINCT CASE' in sql:
++    print("SUCCESS: Space correctly found after DISTINCT")
++    print("The fix is working!")
++elif 'DISTINCTCASE' in sql:
++    print("FAILED: Still missing space after DISTINCT")
++else:
++    print("UNEXPECTED: DISTINCT not found in expected format")
++
++# Test that simple distinct still works
++print("\nTesting simple Count with distinct=True...")
++queryset2 = TestModel.objects.annotate(test_count=Count('id', distinct=True))
++sql2, params2 = get_sql(queryset2)
++print("Generated SQL:")
++print(sql2)
++
++if 'DISTINCT ' in sql2 and not 'DISTINCTCASE' in sql2:
++    print("SUCCESS: Simple distinct working correctly")
++else:
++    print("FAILED: Issue with simple distinct")
++
++print("\nAll tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..ee7a29b9b3
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,99 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Case, When, Value, IntegerField, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    is_active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def get_sql(queryset):
++    from django.db.models.sql.compiler import SQLCompiler
++    query = queryset.query
++    compiler = SQLCompiler(query, connection, 'default')
++    sql, params = compiler.as_sql()
++    return sql, params
++
++# Test 1: Count with Case and distinct=True (the original issue)
++print("Test 1: Count with Case and distinct=True")
++queryset = TestModel.objects.annotate(
++    test_count=Count(
++        Case(
++            When(Q(is_active=True), then=Value(1)),
++            output_field=IntegerField()
++        ),
++        distinct=True
++    )
++)
++sql, params = get_sql(queryset)
++print("SQL:", sql)
++if 'DISTINCT CASE' in sql:
++    print("✓ PASS: Space found after DISTINCT")
++else:
++    print("✗ FAIL: Space missing after DISTINCT")
++
++print()
++
++# Test 2: Count with distinct=True but no Case (should still work)
++print("Test 2: Count with distinct=True but no Case")
++queryset = TestModel.objects.annotate(
++    test_count=Count('id', distinct=True)
++)
++sql, params = get_sql(queryset)
++print("SQL:", sql)
++if 'DISTINCT ' in sql and not 'DISTINCTCASE' in sql and not 'DISTINCTCOUNT' in sql:
++    print("✓ PASS: Space correctly placed after DISTINCT")
++else:
++    print("✗ FAIL: Space issue with simple distinct")
++
++print()
++
++# Test 3: Count with Case but no distinct (should work normally)
++print("Test 3: Count with Case but no distinct")
++queryset = TestModel.objects.annotate(
++    test_count=Count(
++        Case(
++            When(Q(is_active=True), then=Value(1)),
++            output_field=IntegerField()
++        )
++    )
++)
++sql, params = get_sql(queryset)
++print("SQL:", sql)
++if 'COUNT(CASE' in sql:
++    print("✓ PASS: Case works without DISTINCT")
++else:
++    print("✗ FAIL: Case without DISTINCT broken")
++
++print()
++
++print("All tests completed!")
+diff --git a/test_other_aggregates.py b/test_other_aggregates.py
+new file mode 100644
+index 0000000000..2475dca964
+--- /dev/null
++++ b/test_other_aggregates.py
+@@ -0,0 +1,66 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_TZ=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Sum, Avg, Case, When, Value, IntegerField, Q
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    is_active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++def get_sql(queryset):
++    from django.db.models.sql.compiler import SQLCompiler
++    query = queryset.query
++    compiler = SQLCompiler(query, connection, 'default')
++    sql, params = compiler.as_sql()
++    return sql, params
++
++print("Testing other aggregates with distinct...")
++
++# Test Sum with distinct
++queryset1 = TestModel.objects.annotate(test_sum=Sum('value', distinct=True))
++sql1, params1 = get_sql(queryset1)
++print("Sum with distinct:")
++print(sql1)
++if 'DISTINCT ' in sql1:
++    print("SUCCESS: Sum distinct working")
++else:
++    print("FAILED: Sum distinct issue")
++
++# Test Avg with distinct (should not work since Avg doesn't allow distinct)
++try:
++    queryset2 = TestModel.objects.annotate(test_avg=Avg('value', distinct=True))
++    sql2, params2 = get_sql(queryset2)
++    print("Avg with distinct worked unexpectedly!")
++except TypeError as e:
++    print("Expected: Avg with distinct correctly rejected:", str(e))
++
++print("\nAll aggregate tests completed!")

@@ -1,0 +1,118 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..c91fe3365
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,49 @@
++import logging
++
++def test_comprehensive_caplog_behavior(caplog) -> None:
++    """Test that caplog.get_records and caplog.records stay consistent after various operations."""
++    
++    def verify_consistency(phase="call") -> None:
++        records_get = caplog.get_records(phase)
++        records_prop = caplog.records if phase == "call" else []
++        assert records_get == records_prop, f"Inconsistent for phase '{phase}': get_records={records_get}, records={records_prop}"
++        print(f"  Phase '{phase}' consistent: {len(records_get)} records")
++
++    print("=== Initial state ===")
++    verify_consistency()
++    
++    print("\n=== Adding first log ===")
++    logging.warning("first message")
++    verify_consistency()
++    assert len(caplog.records) == 1
++    
++    print("\n=== Adding second log ===")
++    logging.error("second message")
++    verify_consistency()
++    assert len(caplog.records) == 2
++    
++    print("\n=== After clear ===")
++    caplog.clear()
++    verify_consistency()
++    assert len(caplog.records) == 0
++    
++    print("\n=== Adding logs after clear ===")
++    logging.info("third message")
++    logging.debug("fourth message")
++    verify_consistency()
++    assert len(caplog.records) == 2
++    
++    print("\n=== Multiple clear operations ===")
++    caplog.clear()
++    verify_consistency()
++    caplog.clear()
++    verify_consistency()
++    assert len(caplog.records) == 0
++    
++    print("\n=== Final verification ===")
++    verify_consistency()
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    import pytest
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..217a54bcf
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import logging
++
++def test(caplog) -> None:
++    def verify_consistency() -> None:
++        assert caplog.get_records("call") == caplog.records, f"get_records={caplog.get_records('call')}, records={caplog.records}"
++
++    print("Initial consistency check:")
++    verify_consistency()
++    
++    print("Adding a log record...")
++    logging.warning("test")
++    verify_consistency()
++    
++    print("Clearing caplog...")
++    caplog.clear()
++    print(f"After clear - get_records: {caplog.get_records('call')}")
++    print(f"After clear - records: {caplog.records}")
++    verify_consistency()  # This should fail: assert [<LogRecord: ...y, 8, "test">] == []
++
++if __name__ == "__main__":
++    import pytest
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/src/_pytest/logging.py b/src/_pytest/logging.py
+index a4f4214b1..a6b511e45 100644
+--- a/src/_pytest/logging.py
++++ b/src/_pytest/logging.py
+@@ -441,6 +441,9 @@ class LogCaptureFixture:
+     def clear(self) -> None:
+         """Reset the list of log records and the captured log text."""
+         self.handler.reset()
++        # Update stash references to point to the new records list
++        for phase in self._item.stash[caplog_records_key]:
++            self._item.stash[caplog_records_key][phase] = self.handler.records
+ 
+     def set_level(self, level: Union[int, str], logger: Optional[str] = None) -> None:
+         """Set the level of a logger for the duration of a test.
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 000000000..476e938d8
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,15 @@
++import logging
++
++def test(caplog) -> None:
++    def verify_consistency() -> None:
++        assert caplog.get_records("call") == caplog.records
++
++    verify_consistency()
++    logging.warning("test")
++    verify_consistency()
++    caplog.clear()
++    verify_consistency()  # This was failing before the fix
++
++if __name__ == "__main__":
++    import pytest
++    pytest.main([__file__, "-v", "-s"])

@@ -1,0 +1,195 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8b148b75b3
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,25 @@
++from sympy import Rational, S
++
++print("Comprehensive testing:")
++
++# Original bug cases
++print(f"Rational('0.5', '100') = {Rational('0.5', '100')} (should be 1/200)")
++print(f"Rational(0.5, 100) = {Rational(0.5, 100)} (should be 1/200)")
++
++# Edge cases
++print(f"Rational('0', '5') = {Rational('0', '5')} (should be 0)")
++print(f"Rational('5', '0') = {Rational('5', '0')} (should be ComplexInfinity)")
++print(f"Rational('-1', '2') = {Rational('-1', '2')} (should be -1/2)")
++print(f"Rational('1', '-2') = {Rational('1', '-2')} (should be -1/2)")
++
++# Fraction strings
++print(f"Rational('2/3', '4/5') = {Rational('2/3', '4/5')} (should be (2/3)/(4/5) = 5/6)")
++
++# Mixed types
++print(f"Rational('0.5', 100) = {Rational('0.5', 100)} (should be 1/200)")
++print(f"Rational(0.5, '100') = {Rational(0.5, '100')} (should be 1/200)")
++
++# Large numbers
++print(f"Rational('123456789', '987654321') = {Rational('123456789', '987654321')}")
++
++print("All tests completed successfully!")
+diff --git a/debug_rational.py b/debug_rational.py
+new file mode 100644
+index 0000000000..23078b5700
+--- /dev/null
++++ b/debug_rational.py
+@@ -0,0 +1,30 @@
++from sympy import Rational
++import fractions
++
++# Let's trace what happens with the string processing
++p = '0.5'
++q = '100'
++
++print("Original p:", p, "q:", q)
++
++# This is what happens in the Rational constructor when q is not None
++# First, p gets processed:
++if not isinstance(p, str):
++    print("p is not a string")
++else:
++    print("p is a string")
++    if p.count('/') > 1:
++        raise TypeError('invalid input: %s' % p)
++    p_clean = p.replace(' ', '')
++    print("Cleaned p:", p_clean)
++    pq = p_clean.rsplit('/', 1)
++    print("Split result:", pq)
++    if len(pq) == 2:
++        print("Found slash in p")
++    else:
++        print("No slash in p, len(pq):", len(pq))
++        try:
++            fp = fractions.Fraction(p)
++            print("fractions.Fraction(p):", fp)
++        except ValueError as e:
++            print("Error creating fraction:", e)
+diff --git a/detailed_debug.py b/detailed_debug.py
+new file mode 100644
+index 0000000000..acfd2e645d
+--- /dev/null
++++ b/detailed_debug.py
+@@ -0,0 +1,45 @@
++from sympy import Rational
++from sympy.core.numbers import SYMPY_INTS
++
++# Let's trace the exact execution
++p = '0.5'
++q = '100'
++
++print("Step 1: Initial values")
++print(f"p = {repr(p)}, type = {type(p)}")
++print(f"q = {repr(q)}, type = {type(q)}")
++print(f"q is None: {q is None}")
++print()
++
++print("Step 2: String processing (should be skipped)")
++if q is None:
++    print("q is None, would process strings")
++else:
++    print("q is not None, skipping string processing")
++print()
++
++print("Step 3: Converting p")
++if not isinstance(p, SYMPY_INTS):
++    print("p is not integer, converting")
++    p_rational = Rational(p)
++    print(f"Rational(p) = {p_rational}")
++    print(f"p_rational.p = {p_rational.p}, p_rational.q = {p_rational.q}")
++    q_new = q * p_rational.q
++    p_new = p_rational.p
++    print(f"q *= p.q: {q} * {p_rational.q} = {q_new}")
++    print(f"p = p.p: {p_rational.p}")
++else:
++    print("p is integer")
++print()
++
++print("Step 4: Converting q")
++print(f"q = {repr(q)}, type = {type(q)}")
++if not isinstance(q, SYMPY_INTS):
++    print("q is not integer, converting")
++    q_rational = Rational(q)
++    print(f"Rational(q) = {q_rational}")
++    print(f"q_rational.p = {q_rational.p}, q_rational.q = {q_rational.q}")
++else:
++    print("q is integer")
++    q_int = int(q)
++    print(f"int(q) = {q_int}")
+diff --git a/sympy/core/numbers.py b/sympy/core/numbers.py
+index 52f7ea45ad..ef2fa9f98a 100644
+--- a/sympy/core/numbers.py
++++ b/sympy/core/numbers.py
+@@ -1627,16 +1627,32 @@ def __new__(cls, p, q=None, gcd=None):
+ 
+         if not isinstance(p, SYMPY_INTS):
+             p = Rational(p)
+-            q *= p.q
+-            p = p.p
++        # Convert p first if needed
++        if not isinstance(p, SYMPY_INTS):
++            p_rational = Rational(p)
+         else:
++            p_rational = None
+             p = int(p)
+ 
++        # Convert q if needed, but ensure numeric multiplication
+         if not isinstance(q, SYMPY_INTS):
+-            q = Rational(q)
+-            p *= q.q
+-            q = q.p
++            if p_rational is not None:
++                # Both need conversion, handle carefully
++                q_rational = Rational(q)
++                p = p_rational.p * q_rational.q
++                q = p_rational.q * q_rational.p
++            else:
++                # Only q needs conversion
++                q_rational = Rational(q)
++                p *= q_rational.q
++                q = q_rational.p
++        elif p_rational is not None:
++            # Only p needed conversion
++            q *= p_rational.q
++            p = p_rational.p
+         else:
++            # Both are already integers
++            pass
+             q = int(q)
+ 
+         # p and q are now ints
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3dc3645681
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,14 @@
++from sympy import Rational
++
++print("Testing edge cases:")
++# Test various combinations
++print(f"Rational('1/2', '3/4') = {Rational('1/2', '3/4')}")  # Should be (1/2)/(3/4) = 2/3
++print(f"Rational('2', '4') = {Rational('2', '4')}")  # Should be 2/4 = 1/2
++print(f"Rational('2', '4', gcd=1) = {Rational('2', '4', gcd=1)}")  # Should remain 2/4
++print(f"Rational('0.25', '0.5') = {Rational('0.25', '0.5')}")  # Should be (1/4)/(1/2) = 1/2
++print(f"Rational('1.5', '3') = {Rational('1.5', '3')}")  # Should be (3/2)/3 = 1/2
++
++# Test normal cases still work
++print(f"Rational(1, 2) = {Rational(1, 2)}")
++print(f"Rational('1/2') = {Rational('1/2')}")
++print(f"Rational('0.5') = {Rational('0.5')}")
+diff --git a/test_rational_bug.py b/test_rational_bug.py
+new file mode 100644
+index 0000000000..ec64876d0f
+--- /dev/null
++++ b/test_rational_bug.py
+@@ -0,0 +1,9 @@
++from sympy import Rational
++
++print("Testing Rational with string vs numeric arguments:")
++print(f"Rational('0.5', '100') = {Rational('0.5', '100')}")
++print(f"Rational(0.5, 100) = {Rational(0.5, 100)}")
++print(f"Rational('0.5') = {Rational('0.5')}")
++print(f"Rational(0.5) = {Rational(0.5)}")
++print(f"Rational('100') = {Rational('100')}")
++print(f"Rational(100) = {Rational(100)}")

@@ -1,0 +1,1175 @@
+diff --git a/check_shared_dataLim.py b/check_shared_dataLim.py
+new file mode 100644
+index 0000000000..8a393b1128
+--- /dev/null
++++ b/check_shared_dataLim.py
+@@ -0,0 +1,23 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"ax1.dataLim id: {id(ax1.dataLim)} = {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"ax2.dataLim id: {id(ax2.dataLim)} = {ax2.dataLim}")
++print(f"Same dataLim object? {ax1.dataLim is ax2.dataLim}")
++
++print(f"\nax1.xaxis id: {id(ax1.xaxis)}")
++print(f"ax2.xaxis id: {id(ax2.xaxis)}")
++print(f"Same xaxis object? {ax1.xaxis is ax2.xaxis}")
++
++print(f"\nax1.yaxis id: {id(ax1.yaxis)}")
++print(f"ax2.yaxis id: {id(ax2.yaxis)}")
++print(f"Same yaxis object? {ax1.yaxis is ax2.yaxis}")
+diff --git a/comprehensive_trace.py b/comprehensive_trace.py
+new file mode 100644
+index 0000000000..c8651e289f
+--- /dev/null
++++ b/comprehensive_trace.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace all methods that might affect dataLim
++original_update = plt.matplotlib.transforms.Bbox.update_from_data_xy
++original_ignore_existing_data_limits_set = plt.matplotlib.axes._base._AxesBase.ignore_existing_data_limits.fset
++
++def trace_update(self, *args, **kwargs):
++    frame = traceback.extract_stack()[-2]
++    print(f"UPDATE dataLim {id(self):x}: {self} via: {frame.line.strip()}")
++    return original_update(self, *args, **kwargs)
++
++def trace_ignore_existing_set(self, value):
++    frame = traceback.extract_stack()[-2]
++    print(f"SET ignore_existing_data_limits={value} on axes {id(self):x} via: {frame.line.strip()}")
++    return original_ignore_existing_data_limits_set(self, value)
++
++plt.matplotlib.transforms.Bbox.update_from_data_xy = trace_update
++plt.matplotlib.axes._base._AxesBase.ignore_existing_data_limits = property(
++    plt.matplotlib.axes._base._AxesBase.ignore_existing_data_limits.fget,
++    trace_ignore_existing_set
++)
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..275d39697c
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++def print_datalim_info(*ax, msg=""):
++    if msg:
++        print(f"=== {msg} ===")
++    for i, ax_ in enumerate(ax):
++        print(f"ax{i+1}.dataLim.intervaly: {ax_.dataLim.intervaly}")
++        print(f"ax{i+1}.dataLim: {ax_.dataLim}")
++        # Check if this axis has any collections with sticky_edges
++        for coll in ax_.collections:
++            if hasattr(coll, 'sticky_edges'):
++                print(f"ax{i+1}.sticky_edges.y: {coll.sticky_edges.y}")
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++print_datalim_info(ax1, msg="After creating ax1")
++
++ax1.stackplot(df1_index, df1_values)
++print_datalim_info(ax1, msg="After stackplot on ax1")
++
++ax2 = ax1.twinx()  # instantiate a second axes that shares the same x-axis
++print_datalim_info(ax1, ax2, msg="After twinx")
++
++ax2.plot(df1_index, df2_values)
++print_datalim_info(ax1, ax2, msg="After plot on ax2")
++
++# Let's also check what happens if we plot on ax1 instead
++fig2, ax3 = plt.subplots()
++ax3.stackplot(df1_index, df1_values)
++ax4 = ax3.twinx()
++ax3.plot(df1_index, df2_values)
++print_datalim_info(ax3, ax4, msg="Control case: plot on original axis after twinx")
+diff --git a/detailed_debug.py b/detailed_debug.py
+new file mode 100644
+index 0000000000..c313647133
+--- /dev/null
++++ b/detailed_debug.py
+@@ -0,0 +1,37 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"Before twinx - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++print(f"After twinx - ax2.dataLim: {ax2.dataLim}")
++
++# Let's check what shared axes look like
++print(f"ax1 shared x siblings: {ax1._shared_axes['x'].get_siblings(ax1)}")
++print(f"ax1 shared y siblings: {ax1._shared_axes['y'].get_siblings(ax1)}")
++print(f"ax2 shared x siblings: {ax2._shared_axes['x'].get_siblings(ax2)}")
++print(f"ax2 shared y siblings: {ax2._shared_axes['y'].get_siblings(ax2)}")
++
++# Check sticky edges on both axes
++print(f"ax1 collections sticky_edges: {[getattr(coll, 'sticky_edges', None) for coll in ax1.collections]}")
++print(f"ax2 collections sticky_edges: {[getattr(coll, 'sticky_edges', None) for coll in ax2.collections]}")
++
++# Now let's call plot and see what happens step by step
++print("\n=== Calling ax2.plot() ===")
++print(f"Before plot - ax1.dataLim: {ax1.dataLim}")
++print(f"Before plot - ax2.dataLim: {ax2.dataLim}")
++
++line = ax2.plot(df1_index, df2_values)
++print(f"After plot - ax1.dataLim: {ax1.dataLim}")
++print(f"After plot - ax2.dataLim: {ax2.dataLim}")
++
++# Let's see what happened to the line object
++print(f"Line data: {line[0].get_data()}")
+diff --git a/fix_unit_change_handler.py b/fix_unit_change_handler.py
+new file mode 100644
+index 0000000000..b1364c7cf8
+--- /dev/null
++++ b/fix_unit_change_handler.py
+@@ -0,0 +1,67 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import functools
++from matplotlib import _api
++
++# Create original reproduction case
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"Before fix - ax1.dataLim: {ax1.dataLim}")
++
++# Apply the actual fix to the source code
++# Modify the _unit_change_handler method in _base.py
++original_unit_change_handler = plt.matplotlib.axes._base._AxesBase._unit_change_handler
++
++def fixed_unit_change_handler(self, axis_name, event=None):
++    if event is None:  # Allow connecting `self._unit_change_handler(name)`
++        return functools.partial(
++                self._unit_change_handler, axis_name, event=object())
++    _api.check_in_list(self._axis_map, axis_name=axis_name)
++    for line in self.lines:
++        line.recache_always()
++    
++    # FIX: Only call relim if this axes actually has data that needs updating
++    # This prevents inappropriate relim calls during unit conversion on twin axes
++    if hasattr(self, 'collections') and len(self.collections) > 0:
++        # Check if this axes actually needs relim by checking if it has finite data
++        has_finite_data = False
++        for artist in self.collections + list(self.lines):
++            if hasattr(artist, 'get_data'):
++                try:
++                    data = artist.get_data()
++                    if data and len(data) > 0:
++                        # Check both x and y data
++                        for d in data:
++                            if np.any(np.isfinite(d)):
++                                has_finite_data = True
++                                break
++                        if has_finite_data:
++                            break
++                except:
++                    pass
++        
++        if has_finite_data:
++            self.relim()
++        else:
++            # Don't call relim if no finite data - this prevents corruption
++            pass
++    else:
++        self.relim()
++    
++    self._request_autoscale_view(axis_name)
++
++# Apply the fix
++plt.matplotlib.axes._base._AxesBase._unit_change_handler = fixed_unit_change_handler
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
++print(f"After _get_lines - ax2.dataLim: {ax2.dataLim}")
+diff --git a/isolate_issue.py b/isolate_issue.py
+new file mode 100644
+index 0000000000..7f47762da3
+--- /dev/null
++++ b/isolate_issue.py
+@@ -0,0 +1,28 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Let's test with regular data instead of strings to see if that matters
++df1_index = [0, 1]
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++# Let's try with a regular plot instead of stackplot first
++ax1.plot(df1_index, df1_values)
++print(f"After regular plot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++# Now call _get_lines on ax2
++print("=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
++print(f"After _get_lines - ax2.dataLim: {ax2.dataLim}")
++
++# Let's check the shared axes relationships
++print(f"ax1 shared x: {ax1._shared_axes['x'].get_siblings(ax1)}")
++print(f"ax1 shared y: {ax1._shared_axes['y'].get_siblings(ax1)}")
++print(f"ax2 shared x: {ax2._shared_axes['x'].get_siblings(ax2)}")
++print(f"ax2 shared y: {ax2._shared_axes['y'].get_siblings(ax2)}")
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 5203e3232c..de9f9ea5ed 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -2444,7 +2444,29 @@ class _AxesBase(martist.Artist):
+         _api.check_in_list(self._axis_map, axis_name=axis_name)
+         for line in self.lines:
+             line.recache_always()
+-        self.relim()
++        
++        # Fix for issue with dataLim corruption during unit conversion on twin axes
++        # Only call relim if this axes actually has finite data that needs updating
++        # This prevents inappropriate relim calls that corrupt dataLim of related axes
++        has_finite_data = False
++        for artist in (list(self.lines) + getattr(self, 'collections', [])):
++            if hasattr(artist, 'get_data'):
++                try:
++                    data = artist.get_data()
++                    if data and len(data) > 0:
++                        # Check both x and y data for finite values
++                        for d in (data if isinstance(data, (list, tuple, np.ndarray)) else [data]):
++                            if np.any(np.isfinite(d)):
++                                has_finite_data = True
++                                break
++                        if has_finite_data:
++                            break
++                except:
++                    pass
++        
++        if has_finite_data:
++            self.relim()
++        
+         self._request_autoscale_view(axis_name)
+ 
+     def relim(self, visible_only=False):
+diff --git a/minimal_reproduce.py b/minimal_reproduce.py
+new file mode 100644
+index 0000000000..dfa4df9ac5
+--- /dev/null
++++ b/minimal_reproduce.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Try to reproduce without stackplot by manually creating sticky edges
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++# Instead of stackplot, create a regular plot and manually add sticky edges
++ax1.plot(df1_index, df1_values)
++
++# Manually add a collection with sticky edges like stackplot does
++coll = ax1.fill_between(df1_index, df1_values, 0)
++coll.sticky_edges.y[:] = [0]  # Use slicing to set
++
++print(f"After manual plot with sticky edges - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/patch_fix.py b/patch_fix.py
+new file mode 100644
+index 0000000000..18b051d3b4
+--- /dev/null
++++ b/patch_fix.py
+@@ -0,0 +1,67 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Test the actual fix by modifying the source
++# Read the current _unit_change_handler method
++with open('lib/matplotlib/axes/_base.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the _unit_change_handler method
++old_method = '''    def _unit_change_handler(self, axis_name, event=None):
++        """
++        Process axis units changes: requests updates to data and view limits.
++        """
++        if event is None:  # Allow connecting `self._unit_change_handler(name)`
++            return functools.partial(
++                self._unit_change_handler, axis_name, event=object())
++        _api.check_in_list(self._axis_map, axis_name=axis_name)
++        for line in self.lines:
++            line.recache_always()
++        self.relim()
++        self._request_autoscale_view(axis_name)'''
++
++new_method = '''    def _unit_change_handler(self, axis_name, event=None):
++        """
++        Process axis units changes: requests updates to data and view limits.
++        """
++        if event is None:  # Allow connecting `self._unit_change_handler(name)`
++            return functools.partial(
++                self._unit_change_handler, axis_name, event=object())
++        _api.check_in_list(self._axis_map, axis_name=axis_name)
++        for line in self.lines:
++            line.recache_always()
++        
++        # Fix for issue with dataLim corruption during unit conversion on twin axes
++        # Only call relim if this axes actually has finite data that needs updating
++        # This prevents inappropriate relim calls that corrupt dataLim of related axes
++        has_finite_data = False
++        for artist in (list(self.lines) + getattr(self, 'collections', [])):
++            if hasattr(artist, 'get_data'):
++                try:
++                    data = artist.get_data()
++                    if data and len(data) > 0:
++                        # Check both x and y data for finite values
++                        for d in (data if isinstance(data, (list, tuple, np.ndarray)) else [data]):
++                            if np.any(np.isfinite(d)):
++                                has_finite_data = True
++                                break
++                        if has_finite_data:
++                            break
++                except:
++                    pass
++        
++        if has_finite_data:
++            self.relim()
++        
++        self._request_autoscale_view(axis_name)'''
++
++# Replace the method
++if old_method in content:
++    content = content.replace(old_method, new_method)
++    
++    with open('lib/matplotlib/axes/_base.py', 'w') as f:
++        f.write(content)
++    
++    print("Applied fix to _unit_change_handler method")
++else:
++    print("Could not find _unit_change_handler method to replace")
+diff --git a/precise_trace.py b/precise_trace.py
+new file mode 100644
+index 0000000000..0de029e0c2
+--- /dev/null
++++ b/precise_trace.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace dataLim updates more precisely
++original_update = plt.matplotlib.transforms.Bbox.update_from_data_xy
++
++def trace_update(self, *args, **kwargs):
++    frame = traceback.extract_stack()[-3]  # Go back further in the stack
++    print(f"UPDATE dataLim {id(self):x}: {self} via: {frame.line.strip()}")
++    # Also show the calling function
++    caller = traceback.extract_stack()[-4]
++    print(f"  Caller: {caller.line.strip()}")
++    return original_update(self, *args, **kwargs)
++
++plt.matplotlib.transforms.Bbox.update_from_data_xy = trace_update
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a8fa8bd151
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,21 @@
++import matplotlib.pyplot as plt
++
++def print_datalim(*ax):
++    for ax_ in ax:
++        print(ax_.dataLim.intervaly, end=' / ')
++    print()
++
++df1_index = ['16 May', '17 May']  # == df2_index
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print_datalim(ax1)
++
++ax2 = ax1.twinx()  # instantiate a second axes that shares the same x-axis
++print_datalim(ax1, ax2)
++
++ax2.plot(df1_index, df2_values)
++print_datalim(ax1, ax2)
+diff --git a/simple_trace.py b/simple_trace.py
+new file mode 100644
+index 0000000000..1e9a778d97
+--- /dev/null
++++ b/simple_trace.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace update_from_data_xy
++original_update = plt.matplotlib.transforms.Bbox.update_from_data_xy
++
++def trace_update(self, *args, **kwargs):
++    frame = traceback.extract_stack()[-2]
++    print(f"UPDATE dataLim {id(self):x}: {self} via: {frame.line.strip()}")
++    return original_update(self, *args, **kwargs)
++
++plt.matplotlib.transforms.Bbox.update_from_data_xy = trace_update
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/test_autoscale.py b/test_autoscale.py
+new file mode 100644
+index 0000000000..6a82dc81cb
+--- /dev/null
++++ b/test_autoscale.py
+@@ -0,0 +1,35 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++# Let's create the line manually but skip autoscaling
++print("\n=== Creating line manually ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
++print(f"After _get_lines - ax2.dataLim: {ax2.dataLim}")
++
++for line in lines:
++    ax2.add_line(line)
++print(f"After add_line - ax1.dataLim: {ax1.dataLim}")
++print(f"After add_line - ax2.dataLim: {ax2.dataLim}")
++
++# Now let's see what happens when we request autoscale
++print("\n=== Requesting autoscale ===")
++ax2._request_autoscale_view("x")
++print(f"After _request_autoscale_view(x) - ax1.dataLim: {ax1.dataLim}")
++print(f"After _request_autoscale_view(x) - ax2.dataLim: {ax2.dataLim}")
++
++ax2._request_autoscale_view("y")
++print(f"After _request_autoscale_view(y) - ax1.dataLim: {ax1.dataLim}")
++print(f"After _request_autoscale_view(y) - ax2.dataLim: {ax2.dataLim}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6c819ad0e6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,41 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++print("=== Test 1: Regular plot + twinx (should still work) ===")
++fig1, ax1 = plt.subplots()
++ax1.plot([1, 2, 3], [1, 2, 3])
++ax2 = ax1.twinx()
++ax2.plot([1, 2, 3], [4, 5, 6])
++print(f"ax1.dataLim: {ax1.dataLim}")
++print(f"ax2.dataLim: {ax2.dataLim}")
++
++print("\n=== Test 2: Stackplot + twinx with numeric data (should work) ===")
++fig2, ax3 = plt.subplots()
++ax3.stackplot([1, 2, 3], [[1, 2, 3], [2, 3, 4]])
++ax4 = ax3.twinx()
++ax4.plot([1, 2, 3], [1, 2, 3])
++print(f"ax3.dataLim: {ax3.dataLim}")
++print(f"ax4.dataLim: {ax4.dataLim}")
++
++print("\n=== Test 3: Original issue case with strings (should be fixed) ===")
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig3, ax5 = plt.subplots()
++ax5.stackplot(df1_index, df1_values)
++ax6 = ax5.twinx()
++ax6.plot(df1_index, df2_values)
++print(f"ax5.dataLim: {ax5.dataLim}")
++print(f"ax6.dataLim: {ax6.dataLim}")
++
++print("\n=== Test 4: Multiple collections without stackplot (should work) ===")
++fig4, ax7 = plt.subplots()
++ax7.fill_between(['a', 'b'], [1, 2], [0, 0])
++ax7.fill_between(['a', 'b'], [2, 3], [1, 2])
++ax8 = ax7.twinx()
++ax8.plot(['a', 'b'], [1, 2])
++print(f"ax7.dataLim: {ax7.dataLim}")
++print(f"ax8.dataLim: {ax8.dataLim}")
++
++print("\nAll tests completed successfully!")
+diff --git a/test_multiple_collections.py b/test_multiple_collections.py
+new file mode 100644
+index 0000000000..0d3b58fb6d
+--- /dev/null
++++ b/test_multiple_collections.py
+@@ -0,0 +1,25 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++# Create multiple collections like stackplot does
++coll1 = ax1.fill_between(df1_index, 0, df1_values)
++coll1.sticky_edges.y[:] = [0]
++
++# Create a second collection (stackplot creates multiple)
++df1_values_plus = [val + 10 for val in df1_values]
++coll2 = ax1.fill_between(df1_index, df1_values, df1_values_plus)
++
++print(f"After multiple collections - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/test_no_sticky.py b/test_no_sticky.py
+new file mode 100644
+index 0000000000..9a9f417fc1
+--- /dev/null
++++ b/test_no_sticky.py
+@@ -0,0 +1,28 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++# Manually create stackplot without sticky edges
++y = np.array([df1_values])
++stack = np.cumsum(y, axis=0)
++first_line = 0.
++
++# Create the collections manually but don't set sticky edges
++coll = ax1.fill_between(df1_index, first_line, stack[0, :])
++# DON'T set sticky edges: coll.sticky_edges.y[:] = [0]
++
++print(f"After manual stackplot (no sticky edges) - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++# Now call _get_lines on ax2
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
++print(f"After _get_lines - ax2.dataLim: {ax2.dataLim}")
+diff --git a/test_workaround.py b/test_workaround.py
+new file mode 100644
+index 0000000000..74f18c8b4a
+--- /dev/null
++++ b/test_workaround.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++# Temporarily clear sticky edges
++for coll in ax1.collections:
++    if hasattr(coll, 'sticky_edges'):
++        original_sticky = coll.sticky_edges.y.copy()
++        coll.sticky_edges.y[:] = []
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++lines = [*ax2._get_lines(df1_index, df2_values)]
++
++# Restore sticky edges
++for i, coll in enumerate(ax1.collections):
++    if hasattr(coll, 'sticky_edges'):
++        coll.sticky_edges.y[:] = original_sticky
++
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_axis_setters.py b/trace_axis_setters.py
+new file mode 100644
+index 0000000000..2ed61cebac
+--- /dev/null
++++ b/trace_axis_setters.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace specific methods that might affect dataLim
++methods_to_trace = ['set_major_locator', 'set_major_formatter', 'set_label_text']
++
++def make_tracer(original_method, method_name):
++    def tracer(self, *args, **kwargs):
++        frame = traceback.extract_stack()[-2]
++        print(f"{method_name} on {self.__class__.__name__} axis: {args} via: {frame.line.strip()}")
++        if hasattr(self, 'axes') and hasattr(self.axes, 'dataLim'):
++            print(f"  Before: dataLim={self.axes.dataLim}")
++        result = original_method(self, *args, **kwargs)
++        if hasattr(self, 'axes') and hasattr(self.axes, 'dataLim'):
++            print(f"  After: dataLim={self.axes.dataLim}")
++        return result
++    return tracer
++
++for method_name in methods_to_trace:
++    original_method = getattr(plt.matplotlib.axis.Axis, method_name)
++    setattr(plt.matplotlib.axis.Axis, method_name, make_tracer(original_method, method_name))
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_dataLim.py b/trace_dataLim.py
+new file mode 100644
+index 0000000000..4277ca1c6f
+--- /dev/null
++++ b/trace_dataLim.py
+@@ -0,0 +1,37 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++# Monkey patch dataLim.update_from_data_xy to see when it's called
++original_update = plt.matplotlib.transforms.Bbox.update_from_data_xy
++
++def debug_update(self, *args, **kwargs):
++    import traceback
++    # Get the current frame and find the calling axes
++    frame = traceback.extract_stack()[-2]
++    if 'ax' in frame.line:
++        calling_ax = frame.line.split('ax')[1].split('.')[0] if 'ax' in frame.line else 'unknown'
++    else:
++        calling_ax = 'unknown'
++    
++    print(f"dataLim.update_from_data_xy called on {id(self):x} by {calling_ax} via: {frame.line.strip()}")
++    return original_update(self, *args, **kwargs)
++
++plt.matplotlib.transforms.Bbox.update_from_data_xy = debug_update
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {id(ax1.dataLim):x} = {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {id(ax1.dataLim):x} = {ax1.dataLim}")
++print(f"After twinx - ax2.dataLim: {id(ax2.dataLim):x} = {ax2.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {id(ax1.dataLim):x} = {ax1.dataLim}")
++print(f"After _get_lines - ax2.dataLim: {id(ax2.dataLim):x} = {ax2.dataLim}")
+diff --git a/trace_dataLim_assignment.py b/trace_dataLim_assignment.py
+new file mode 100644
+index 0000000000..9f57341e15
+--- /dev/null
++++ b/trace_dataLim_assignment.py
+@@ -0,0 +1,49 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace dataLim assignments
++class TracedBbox:
++    def __init__(self, original_bbox):
++        self._bbox = original_bbox
++        
++    def __getattr__(self, name):
++        return getattr(self._bbox, name)
++    
++    def __setattr__(self, name, value):
++        if name == '_bbox':
++            super().__setattr__(name, value)
++        elif name in ['x0', 'y0', 'x1', 'y1']:
++            frame = traceback.extract_stack()[-2]
++            print(f"DIRECT ASSIGNMENT dataLim.{name} = {value} via: {frame.line.strip()}")
++            setattr(self._bbox, name, value)
++        else:
++            super().__setattr__(name, value)
++
++# Wrap dataLim assignments
++original_init = plt.matplotlib.axes._base._AxesBase.__init__
++
++def traced_init(self, *args, **kwargs):
++    result = original_init(self, *args, **kwargs)
++    # Replace dataLim with traced version
++    original_dataLim = self.dataLim
++    self.dataLim = TracedBbox(original_dataLim)
++    return result
++
++plt.matplotlib.axes._base._AxesBase.__init__ = traced_init
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim._bbox}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim._bbox}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim._bbox}")
+diff --git a/trace_dataLim_reassignment.py b/trace_dataLim_reassignment.py
+new file mode 100644
+index 0000000000..35fd49979d
+--- /dev/null
++++ b/trace_dataLim_reassignment.py
+@@ -0,0 +1,44 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace dataLim reassignments
++original_dataLim_setter = None
++
++def make_dataLim_tracer():
++    global original_dataLim_setter
++    original_dataLim_setter = plt.matplotlib.axes._base._AxesBase.dataLim.fset
++    
++    def trace_dataLim_setter(self, value):
++        frame = traceback.extract_stack()[-2]
++        current_value = getattr(self, 'dataLim', None)
++        print(f"dataLim setter called on axes {id(self):x}")
++        print(f"  Current dataLim id: {id(current_value) if current_value else None}")
++        print(f"  New dataLim id: {id(value) if value else None}")
++        print(f"  Via: {frame.line.strip()}")
++        return original_dataLim_setter(self, value)
++    
++    plt.matplotlib.axes._base._AxesBase.dataLim = property(
++        plt.matplotlib.axes._base._AxesBase.dataLim.fget,
++        trace_dataLim_setter
++    )
++
++make_dataLim_tracer()
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim} (id: {id(ax1.dataLim)})")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim} (id: {id(ax1.dataLim)})")
++print(f"After twinx - ax2.dataLim: {ax2.dataLim} (id: {id(ax2.dataLim)})")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim} (id: {id(ax1.dataLim)})")
++print(f"After _get_lines - ax2.dataLim: {ax2.dataLim} (id: {id(ax2.dataLim)})")
+diff --git a/trace_dataLim_set.py b/trace_dataLim_set.py
+new file mode 100644
+index 0000000000..9d98dfd829
+--- /dev/null
++++ b/trace_dataLim_set.py
+@@ -0,0 +1,36 @@
++import matplotlib.pyplot as plt
++import numpy as np
++
++# Monkey patch to trace dataLim assignments
++original_axes_init = plt.matplotlib.axes._base._AxesBase.__init__
++
++def debug_axes_init(self, *args, **kwargs):
++    result = original_axes_init(self, *args, **kwargs)
++    print(f"Created axes with dataLim id: {id(self.dataLim):x}")
++    return result
++
++plt.matplotlib.axes._base._AxesBase.__init__ = debug_axes_init
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++print(f"ax1.dataLim id: {id(ax1.dataLim):x} = {ax1.dataLim}")
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim id: {id(ax1.dataLim):x} = {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim id: {id(ax1.dataLim):x} = {ax1.dataLim}")
++print(f"After twinx - ax2.dataLim id: {id(ax2.dataLim):x} = {ax2.dataLim}")
++
++print("\n=== Before ax2._get_lines() ===")
++print(f"ax1.dataLim id: {id(ax1.dataLim):x} = {ax1.dataLim}")
++print(f"ax2.dataLim id: {id(ax2.dataLim):x} = {ax2.dataLim}")
++
++lines = [*ax2._get_lines(df1_index, df2_values)]
++
++print("\n=== After ax2._get_lines() ===")
++print(f"ax1.dataLim id: {id(ax1.dataLim):x} = {ax1.dataLim}")
++print(f"ax2.dataLim id: {id(ax2.dataLim):x} = {ax2.dataLim}")
+diff --git a/trace_ignore_flag.py b/trace_ignore_flag.py
+new file mode 100644
+index 0000000000..7ef8d5a1c1
+--- /dev/null
++++ b/trace_ignore_flag.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace dataLim reset more simply by patching the Bbox.null method
++original_null = plt.matplotlib.transforms.Bbox.null
++
++def trace_null():
++    frame = traceback.extract_stack()[-2]
++    result = original_null()
++    print(f"Bbox.null() called via: {frame.line.strip()}")
++    return result
++
++plt.matplotlib.transforms.Bbox.null = trace_null
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_relim.py b/trace_relim.py
+new file mode 100644
+index 0000000000..d37ab1d693
+--- /dev/null
++++ b/trace_relim.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace relim calls
++original_relim = plt.matplotlib.axes._base._AxesBase.relim
++
++def trace_relim(self):
++    frame = traceback.extract_stack()[-2]
++    print(f"relim() called on axes {id(self):x} via: {frame.line.strip()}")
++    print(f"  Before: dataLim={self.dataLim}")
++    result = original_relim(self)
++    print(f"  After: dataLim={self.dataLim}")
++    return result
++
++plt.matplotlib.axes._base._AxesBase.relim = trace_relim
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_relim_stack.py b/trace_relim_stack.py
+new file mode 100644
+index 0000000000..53d34cad55
+--- /dev/null
++++ b/trace_relim_stack.py
+@@ -0,0 +1,35 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace relim calls with full stack
++original_relim = plt.matplotlib.axes._base._AxesBase.relim
++
++def trace_relim(self, visible_only=False):
++    print(f"relim() called on axes {id(self):x} with visible_only={visible_only}")
++    print("Full call stack:")
++    for i, frame in enumerate(traceback.extract_stack()[:-1]):  # Skip current frame
++        print(f"  {i}: {frame.filename}:{frame.lineno} in {frame.name} - {frame.line.strip()}")
++    print(f"  Before: dataLim={self.dataLim}")
++    result = original_relim(self, visible_only)
++    print(f"  After: dataLim={self.dataLim}")
++    print()
++    return result
++
++plt.matplotlib.axes._base._AxesBase.relim = trace_relim
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_set_points.py b/trace_set_points.py
+new file mode 100644
+index 0000000000..53d9f11a47
+--- /dev/null
++++ b/trace_set_points.py
+@@ -0,0 +1,50 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace _points setter since set_points might be internal
++class TracedBbox:
++    def __init__(self, original_bbox):
++        self._bbox = original_bbox
++        
++    def __getattr__(self, name):
++        return getattr(self._bbox, name)
++    
++    def __setattr__(self, name, value):
++        if name == '_bbox':
++            super().__setattr__(name, value)
++        elif name == '_points':
++            frame = traceback.extract_stack()[-2]
++            print(f"_points setter called with: {value} via: {frame.line.strip()}")
++            print(f"  Bbox id: {id(self):x}")
++            setattr(self._bbox, name, value)
++        else:
++            super().__setattr__(name, value)
++
++# Wrap dataLim _points assignments  
++original_init = plt.matplotlib.axes._base._AxesBase.__init__
++
++def traced_init(self, *args, **kwargs):
++    result = original_init(self, *args, **kwargs)
++    # Replace dataLim with traced version
++    original_dataLim = self.dataLim
++    self.dataLim = TracedBbox(original_dataLim)
++    return result
++
++plt.matplotlib.axes._base._AxesBase.__init__ = traced_init
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim._bbox}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim._bbox}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim._bbox}")
+diff --git a/trace_update_axisinfo.py b/trace_update_axisinfo.py
+new file mode 100644
+index 0000000000..cd7e6d9089
+--- /dev/null
++++ b/trace_update_axisinfo.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace _update_axisinfo method
++original_update_axisinfo = plt.matplotlib.axis.Axis._update_axisinfo
++
++def trace_update_axisinfo(self):
++    frame = traceback.extract_stack()[-2]
++    print(f"_UPDATE_AXISINFO on {self.__class__.__name__} via: {frame.line.strip()}")
++    print(f"Before update: axis={id(self):x}, dataLim={id(self.axes.dataLim):x}={self.axes.dataLim}")
++    result = original_update_axisinfo(self)
++    print(f"After update: axis={id(self):x}, dataLim={id(self.axes.dataLim):x}={self.axes.dataLim}")
++    return result
++
++plt.matplotlib.axis.Axis._update_axisinfo = trace_update_axisinfo
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")
+diff --git a/trace_update_units.py b/trace_update_units.py
+new file mode 100644
+index 0000000000..ab320ff561
+--- /dev/null
++++ b/trace_update_units.py
+@@ -0,0 +1,31 @@
++import matplotlib.pyplot as plt
++import numpy as np
++import traceback
++
++# Trace update_units method
++original_update_units = plt.matplotlib.axis.Axis.update_units
++
++def trace_update_units(self, data):
++    frame = traceback.extract_stack()[-2]
++    print(f"UPDATE_UNITS on {self.__class__.__name__} axis: {data} via: {frame.line.strip()}")
++    result = original_update_units(self, data)
++    print(f"UPDATE_UNITS result: {result}")
++    return result
++
++plt.matplotlib.axis.Axis.update_units = trace_update_units
++
++df1_index = ['16 May', '17 May']
++df1_values = [-22.717708333333402, 26.584999999999937]
++df2_values = [-0.08501399999999998, -2.9833019999999966]
++
++fig, ax1 = plt.subplots()
++
++ax1.stackplot(df1_index, df1_values)
++print(f"After stackplot - ax1.dataLim: {ax1.dataLim}")
++
++ax2 = ax1.twinx()
++print(f"After twinx - ax1.dataLim: {ax1.dataLim}")
++
++print("\n=== Calling ax2._get_lines() ===")
++lines = [*ax2._get_lines(df1_index, df2_values)]
++print(f"After _get_lines - ax1.dataLim: {ax1.dataLim}")

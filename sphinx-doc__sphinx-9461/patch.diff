@@ -1,0 +1,3077 @@
+warning: adding embedded git repository: sphinx_demo
+hint: You've added another git repository inside your current repository.
+hint: Clones of the outer repository will not contain the contents of
+hint: the embedded repository and will not know how to obtain it.
+hint: If you meant to add a submodule, use:
+hint: 
+hint: 	git submodule add <url> sphinx_demo
+hint: 
+hint: If you added this path by mistake, you can remove it from the
+hint: index with:
+hint: 
+hint: 	git rm --cached sphinx_demo
+hint: 
+hint: See "git help submodule" for more information.
+diff --git a/add_simple_documenter.py b/add_simple_documenter.py
+new file mode 100644
+index 000000000..b896a15c3
+--- /dev/null
++++ b/add_simple_documenter.py
+@@ -0,0 +1,99 @@
++"""Add ClassMethodPropertyDocumenter after fixing AttributeDocumenter."""
++
++# Read current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find insertion point before NewTypeAttributeDocumenter
++insertion_point = None
++for i, line in enumerate(content.split('\n')):
++    if 'class NewTypeAttributeDocumenter' in line:
++        insertion_point = i
++        break
++
++if insertion_point is None:
++    print("Could not find insertion point")
++    exit(1)
++
++# Simple ClassMethodPropertyDocumenter
++new_class = '''class ClassMethodPropertyDocumenter(AttributeDocumenter):
++    """Specialized Documenter subclass for @classmethod + @property combinations."""
++    objtype = 'property'
++    directivetype = 'property'
++    member_order = 55
++    priority = 1  # Higher than AttributeDocumenter (10)
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Get the class object
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            return False
++            
++        # Check if original object in class dict is a classmethod wrapping a property
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj) and 
++                  hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++            return False
++            
++        return True
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Import object and extract the property from the classmethod."""
++        ret = super().import_object(raiseerror)
++        if not ret:
++            return ret
++
++        # Get the original classmethod object and extract the property
++        original_obj = self.parent.__dict__.get(self.object_name)
++        if (original_obj and inspect.isclassmethod(original_obj) and 
++            hasattr(original_obj, '__func__')):
++            self.object = original_obj.__func__
++            
++        return ret
++
++    def add_directive_header(self, sig: str) -> None:
++        """Add the directive header with both :property: and :classmethod: options."""
++        super().add_directive_header(sig)
++        
++        # Add classmethod marker
++        sourcename = self.get_sourcename()
++        self.add_line('   :classmethod:', sourcename)
++
++    def document_members(self, all_members: bool = False) -> None:
++        pass
++
++    def get_real_modname(self) -> str:
++        real_modname = self.get_attr(self.parent or self.object, '__module__', None)
++        return real_modname or self.modname
++
++
++'''
++
++# Insert the class
++lines = content.split('\n')
++new_lines = lines[:insertion_point] + new_class.split('\n') + lines[insertion_point:]
++
++# Also add registration
++for i, line in enumerate(new_lines):
++    if 'app.add_autodocumenter(AttributeDocumenter)' in line:
++        registration_line = '    app.add_autodocumenter(ClassMethodPropertyDocumenter)\n'
++        new_lines.insert(i + 1, registration_line)
++        break
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Added ClassMethodPropertyDocumenter")
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 000000000..954964bb4
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,103 @@
++"""Apply the ClassMethodPropertyDocumenter fix to autodoc/__init__.py."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the insertion point for the new class (before NewTypeAttributeDocumenter)
++insertion_point = None
++for i, line in enumerate(lines):
++    if 'class NewTypeAttributeDocumenter' in line:
++        insertion_point = i
++        break
++
++if insertion_point is None:
++    print("Could not find insertion point")
++    exit(1)
++
++# The new class to insert
++new_class_lines = [
++    '\n',
++    'class ClassMethodPropertyDocumenter(PropertyDocumenter):\n',
++    '    """\n',
++    '    Specialized Documenter subclass for @classmethod + @property combinations.\n',
++    '    \n',
++    '    This handles the case where a property is wrapped in a classmethod,\n',
++    '    which is supported since Python 3.9.\n',
++    '    """\n',
++    '    objtype = \'classmethod_property\'\n',
++    '    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)\n',
++    '    \n',
++    '    # Higher priority than PropertyDocumenter to catch these cases first\n',
++    '    priority = PropertyDocumenter.priority + 10\n',
++    '\n',
++    '    @classmethod\n',
++    '    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any\n',
++    '                            ) -> bool:\n',
++    '        """Check if this is a @classmethod + @property combination."""\n',
++    '        from sphinx.ext.autodoc import ClassDocumenter\n',
++    '        \n',
++    '        if not isinstance(parent, ClassDocumenter):\n',
++    '            return False\n',
++    '            \n',
++    '        # Check if the original object in the class dict is a classmethod\n',
++    '        if not hasattr(parent, \'object\'):\n',
++    '            return False\n',
++    '            \n',
++    '        original_obj = parent.object.__dict__.get(membername)\n',
++    '        if not (original_obj and inspect.isclassmethod(original_obj)):\n',
++    '            return False\n',
++    '            \n',
++    '        # Check if the classmethod wraps a property\n',
++    '        if not hasattr(original_obj, \'__func__\') or not inspect.isproperty(original_obj.__func__):\n',
++    '            return False\n',
++    '            \n',
++    '        return True\n',
++    '\n',
++    '    def import_object(self, raiseerror: bool = False) -> bool:\n',
++    '        """Import the object and extract the property from the classmethod."""\n',
++    '        ret = super().import_object(raiseerror)\n',
++    '        if not ret:\n',
++    '            return ret\n',
++    '\n',
++    '        # Get the original classmethod object and extract the property\n',
++    '        original_obj = self.parent.__dict__.get(self.object_name)\n',
++    '        if original_obj and inspect.isclassmethod(original_obj) and hasattr(original_obj, \'__func__\'):\n',
++    '            # Replace the object with the property object from the classmethod\n',
++    '            self.object = original_obj.__func__\n',
++    '            \n',
++    '        return ret\n',
++    '\n',
++    '    def add_directive_header(self, sig: str) -> None:\n',
++    '        """Add the directive header with both :property: and :classmethod: options."""\n',
++    '        super().add_directive_header(sig)\n',
++    '        \n',
++    '        # Add classmethod marker\n',
++    '        sourcename = self.get_sourcename()\n',
++    '        self.add_line(\'   :classmethod:\', sourcename)\n',
++    '\n',
++]
++
++# Insert the new class
++new_lines = lines[:insertion_point] + new_class_lines + lines[insertion_point:]
++
++# Find the setup function and add the registration
++setup_point = None
++for i, line in enumerate(new_lines):
++    if 'app.add_autodocumenter(PropertyDocumenter)' in line:
++        setup_point = i + 1
++        break
++
++if setup_point is None:
++    print("Could not find setup registration point")
++    exit(1)
++
++# Add registration line
++registration_line = '    app.add_autodocumenter(ClassMethodPropertyDocumenter)\n'
++new_lines.insert(setup_point, registration_line)
++
++# Write the modified content back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Successfully added ClassMethodPropertyDocumenter to autodoc/__init__.py")
+diff --git a/check_output.py b/check_output.py
+new file mode 100644
+index 000000000..3ff35f748
+--- /dev/null
++++ b/check_output.py
+@@ -0,0 +1,67 @@
++"""Check what HTML files were generated."""
++import os
++import tempfile
++
++with tempfile.TemporaryDirectory() as tmpdir:
++    print(f"Checking _build directory in: {tmpdir}")
++    
++    # Recreate the test setup quickly to see the structure
++    test_module_content = '''
++class BaseClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """A class property docstring."""
++        return "class_property"
++'''
++    
++    sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++autodoc_default_options = {'members': True}
++'''
++    
++    rst_content = '''
++Test
++====
++
++.. automodule:: test_module
++   :members:
++'''
++    
++    import subprocess, sys
++    
++    with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++        f.write(test_module_content)
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write(sphinx_config_content)
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write(rst_content)
++    
++    result = subprocess.run([
++        sys.executable, '-m', 'sphinx', 
++        '-b', 'html', 
++        tmpdir, 
++        os.path.join(tmpdir, '_build')
++    ], capture_output=True, text=True, cwd=tmpdir)
++    
++    if result.returncode == 0:
++        # List all HTML files
++        for root, dirs, files in os.walk(os.path.join(tmpdir, '_build')):
++            for file in files:
++                if file.endswith('.html'):
++                    filepath = os.path.join(root, file)
++                    print(f"Found HTML: {filepath}")
++                    
++                    with open(filepath, 'r') as f:
++                        content = f.read()
++                        if 'class_property' in content:
++                            print(f"  ✓ Contains 'class_property'")
++                            if 'A class property docstring' in content:
++                                print(f"  ✓ Contains docstring")
++                            else:
++                                print(f"  ✗ Missing docstring")
++                        else:
++                            print(f"  ✗ Missing 'class_property'")
++    else:
++        print("Build failed")
++        print(result.stderr)
+diff --git a/classmethod_property_documenter.py b/classmethod_property_documenter.py
+new file mode 100644
+index 000000000..4cc6db79d
+--- /dev/null
++++ b/classmethod_property_documenter.py
+@@ -0,0 +1,86 @@
++"""Specialized documenter for @classmethod + @property combinations."""
++
++import inspect
++from typing import Any
++
++from sphinx.ext.autodoc import ClassLevelDocumenter, PropertyDocumenter
++from sphinx.util import inspect as sphinx_inspect
++
++
++class ClassMethodPropertyDocumenter(PropertyDocumenter):
++    """
++    Specialized Documenter subclass for @classmethod + @property combinations.
++    
++    This handles the case where a property is wrapped in a classmethod,
++    which is supported since Python 3.9.
++    """
++    objtype = 'classmethod_property'
++    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)
++    
++    # Higher priority than PropertyDocumenter to catch these cases first
++    priority = PropertyDocumenter.priority + 10
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        if not isinstance(parent, ClassLevelDocumenter):
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        original_obj = parent.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Import the object and extract the property from the classmethod."""
++        ret = super().import_object(raiseerror)
++        if not ret:
++            return ret
++
++        # Get the original classmethod object and extract the property
++        original_obj = self.parent.__dict__.get(self.object_name)
++        if original_obj and inspect.isclassmethod(original_obj) and hasattr(original_obj, '__func__'):
++            # Replace the object with the property object from the classmethod
++            self.object = original_obj.__func__
++            
++        return ret
++
++    def add_directive_header(self, sig: str) -> None:
++        """Add the directive header with both :property: and :classmethod: options."""
++        super().add_directive_header(sig)
++        sourcename = self.get_sourcename()
++        
++        # Add classmethod marker
++        self.add_line('   :classmethod:', sourcename)
++
++# Test the documenter
++if __name__ == "__main__":
++    from sphinx.ext.autodoc import ClassDocumenter
++    
++    class TestClass:
++        @property
++        def regular_property(self):
++            """Regular property."""
++            return "regular"
++        
++        @classmethod
++        @property
++        def class_property(cls):
++            """Class property docstring."""
++            return "class_property"
++    
++    # Test the can_document_member method
++    print("Testing ClassMethodPropertyDocumenter:")
++    
++    for name in ['regular_property', 'class_property']:
++        member = getattr(TestClass, name)
++        can_doc = ClassMethodPropertyDocumenter.can_document_member(
++            member, name, False, None  # We'll test with parent=None for now
++        )
++        print(f"{name}: {can_doc}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..5cbe981b8
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,92 @@
++"""Comprehensive test to see what documenters are being used."""
++
++import os
++import tempfile
++import sys
++import subprocess
++
++# Create test module with debug info
++test_module_content = '''
++class TestClass:
++    @property
++    def regular_property(self):
++        """Regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++'''
++
++# Create a debug configuration that shows what documenters are chosen
++sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++
++def setup(app):
++    # Hook into autodoc to see what's happening
++    from sphinx.ext.autodoc import ClassDocumenter
++    
++    original_generate = ClassDocumenter.generate
++    
++    def debug_generate(self, **kwargs):
++        print(f"ClassDocumenter.generate() called for {self.fullname}")
++        
++        # Show members being considered
++        if hasattr(self, 'members') and self.members:
++            print(f"  Members: {list(self.members)}")
++        
++        # Show what documenters would be chosen for each member
++        from sphinx.ext.autodoc import get_documenter
++        for member_name in ['regular_property', 'class_property']:
++            if member_name in dir(self.object):
++                member = getattr(self.object, member_name)
++                try:
++                    doc_cls = get_documenter(self.env.app, member, member_name, False, self)
++                    print(f"  {member_name}: {doc_cls.__name__}")
++                except Exception as e:
++                    print(f"  {member_name}: ERROR - {e}")
++        
++        return original_generate(self, **kwargs)
++    
++    ClassDocumenter.generate = debug_generate
++'''
++
++rst_content = '''
++Test
++====
++
++.. autoclass:: test_module.TestClass
++   :members:
++'''
++
++def test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        print(f"Working in: {tmpdir}")
++        
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_module_content)
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(sphinx_config_content)
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++        
++        # Run build
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            '-v',  # verbose
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print("=== STDOUT ===")
++        print(result.stdout)
++        print("=== STDERR ===") 
++        print(result.stderr)
++        print(f"Return code: {result.returncode}")
++
++if __name__ == "__main__":
++    test()
+diff --git a/debug_autodoc.py b/debug_autodoc.py
+new file mode 100644
+index 000000000..2b16a163a
+--- /dev/null
++++ b/debug_autodoc.py
+@@ -0,0 +1,70 @@
++"""Debug the autodoc process to see what's happening."""
++
++import os
++import tempfile
++import sys
++import subprocess
++
++# Create test module
++test_module_content = '''
++class TestClass:
++    @property
++    def regular_property(self):
++        """Regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++'''
++
++sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++
++def setup(app):
++    # Add debug hook to see what documenters are being used
++    def debug_process(app, env, docname, source):
++        print(f"Processing {docname}")
++        
++    app.connect('doctree-resolved', debug_process)
++'''
++
++rst_content = '''
++Test
++====
++
++.. autoclass:: test_module.TestClass
++   :members:
++'''
++
++def debug_test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        print(f"Working in: {tmpdir}")
++        
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_module_content)
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(sphinx_config_content)
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++        
++        # Test with verbose output
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            '-vvv',  # Very verbose
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print("=== STDOUT ===")
++        print(result.stdout)
++        print("=== STDERR ===") 
++        print(result.stderr)
++        print(f"Return code: {result.returncode}")
++
++if __name__ == "__main__":
++    debug_test()
+diff --git a/debug_build_process.py b/debug_build_process.py
+new file mode 100644
+index 000000000..77a2d76fd
+--- /dev/null
++++ b/debug_build_process.py
+@@ -0,0 +1,55 @@
++"""Debug the entire build process to see what's happening."""
++
++import tempfile
++import subprocess
++import sys
++import os
++
++# Test module with debug output
++test_module = '''
++class Test:
++    @classmethod
++    @property
++    def test_prop(cls):
++        """Test property docstring."""
++        return "value"
++    
++    @property  
++    def regular_prop(self):
++        """Regular property docstring."""
++        return "regular"
++'''
++
++config = '''
++extensions = ['sphinx.ext.autodoc']
++'''
++
++rst = '''
++Test
++====
++
++.. autoclass:: test_mod.Test
++   :members:
++'''
++
++def test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        os.chdir(tmpdir)
++        
++        open('test_mod.py', 'w').write(test_module)
++        open('conf.py', 'w').write(config)
++        open('index.rst', 'w').write(rst)
++        
++        # Build with very verbose output to see what happens
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', '-b', 'html', '-vvvv', '.', '_build'
++        ], capture_output=True, text=True)
++        
++        print("=== STDOUT ===")
++        print(result.stdout)
++        print("=== STDERR ===")
++        print(result.stderr)
++        print(f"Exit code: {result.returncode}")
++
++if __name__ == '__main__':
++    test()
+diff --git a/debug_can_document.py b/debug_can_document.py
+new file mode 100644
+index 000000000..ccb0ab9e0
+--- /dev/null
++++ b/debug_can_document.py
+@@ -0,0 +1,49 @@
++"""Debug the can_document_member method step by step."""
++
++import sys
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import ClassMethodPropertyDocumenter, ClassDocumenter
++from sphinx.util.inspect import isclassmethod, isproperty
++
++class TestClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++
++# Create a simple mock that mimics what autodoc would pass
++class MockParent:
++    def __init__(self):
++        self.object = TestClass
++
++# Test the actual member
++member = getattr(TestClass, 'class_property')
++membername = 'class_property'
++isattr = False
++parent = MockParent()
++
++print("=== Debugging can_document_member ===")
++print(f"member: {member}")
++print(f"membername: {membername}")
++print(f"isattr: {isattr}")
++print(f"parent: {parent}")
++print(f"parent.object: {parent.object}")
++
++# Step 1: Check if parent is ClassDocumenter
++print(f"\nStep 1 - isinstance(parent, ClassDocumenter): {isinstance(parent, ClassDocumenter)}")
++
++# Let's check what the actual condition returns
++result = ClassMethodPropertyDocumenter.can_document_member(member, membername, isattr, parent)
++print(f"\nFinal result: {result}")
++
++# Test what happens with a real ClassDocumenter
++# Let's see if there's an issue with the isinstance check
++print(f"\n=== Testing with different parent types ===")
++for parent_type in [MockParent(), "string", None, object(), ClassDocumenter]:
++    try:
++        result = ClassMethodPropertyDocumenter.can_document_member(member, membername, isattr, parent_type)
++        print(f"parent={type(parent_type).__name__}: {result}")
++    except Exception as e:
++        print(f"parent={type(parent_type).__name__}: ERROR - {e}")
+diff --git a/debug_can_document_member.py b/debug_can_document_member.py
+new file mode 100644
+index 000000000..10213afcd
+--- /dev/null
++++ b/debug_can_document_member.py
+@@ -0,0 +1,98 @@
++"""Debug the can_document_member calls."""
++
++# Read current file and add debug prints
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Add debug print to can_document_member
++old_method = """    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        \"\"\"Check if this is a @classmethod + @property combination.\"\"\"
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Try to get the class object from parent
++        class_obj = None
++        if hasattr(parent, 'object'):
++            class_obj = parent.object
++        elif hasattr(parent, '__dict__'):
++            class_obj = parent
++        
++        if class_obj is None:
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True"""
++
++new_method = """    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        \"\"\"Check if this is a @classmethod + @property combination.\"\"\"
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Debug print
++        print(f"DEBUG: ClassMethodPropertyDocumenter.can_document_member called:")
++        print(f"  membername: {membername}")
++        print(f"  member: {member} (type: {type(member)})")
++        print(f"  isattr: {isattr}")
++        print(f"  parent: {parent} (type: {type(parent)})")
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            print("  -> Skipping: ModuleDocumenter")
++            return False
++        
++        # Try to get the class object from parent
++        class_obj = None
++        if hasattr(parent, 'object'):
++            class_obj = parent.object
++        elif hasattr(parent, '__dict__'):
++            class_obj = parent
++        
++        if class_obj is None:
++            print("  -> Skipping: No class object")
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        if not hasattr(class_obj, '__dict__'):
++            print("  -> Skipping: No __dict__")
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        print(f"  original_obj: {original_obj} (type: {type(original_obj)})")
++        
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            print("  -> Skipping: Not a classmethod")
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            print("  -> Skipping: Not wrapping a property")
++            return False
++            
++        print("  -> SUCCESS: Found classmethod+property!")
++        return True"""
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Added debug prints to can_document_member")
+diff --git a/debug_html_generation.py b/debug_html_generation.py
+new file mode 100644
+index 000000000..3c90b2775
+--- /dev/null
++++ b/debug_html_generation.py
+@@ -0,0 +1,67 @@
++"""Debug what HTML files are actually generated."""
++
++import tempfile
++import subprocess
++import sys
++import os
++
++# Test module
++test_module = '''
++class Test:
++    @classmethod
++    @property
++    def test_prop(cls):
++        """Test property docstring."""
++        return "value"
++'''
++
++config = '''
++extensions = ['sphinx.ext.autodoc']
++'''
++
++rst = '''
++Test
++====
++
++.. autoclass:: test_mod.Test
++   :members:
++'''
++
++def test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        os.chdir(tmpdir)
++        
++        open('test_mod.py', 'w').write(test_module)
++        open('conf.py', 'w').write(config)
++        open('index.rst', 'w').write(rst)
++        
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', '-b', 'html', '.', '_build'
++        ], capture_output=True, text=True)
++        
++        print(f"Exit code: {result.returncode}")
++        
++        if result.returncode == 0:
++            # List all generated files
++            for root, dirs, files in os.walk('_build'):
++                for file in files:
++                    if file.endswith('.html'):
++                        filepath = os.path.join(root, file)
++                        print(f"Generated: {filepath}")
++                        
++                        # Check content
++                        content = open(filepath).read()
++                        if 'test_prop' in content:
++                            print(f"  ✓ Contains test_prop")
++                            if 'Test property docstring' in content:
++                                print(f"  ✓ Contains docstring")
++                            else:
++                                print(f"  ✗ Missing docstring")
++                        else:
++                            print(f"  ✗ Missing test_prop")
++        else:
++            print("Build failed:")
++            print(result.stderr)
++
++if __name__ == '__main__':
++    test()
+diff --git a/debug_output.py b/debug_output.py
+new file mode 100644
+index 000000000..7a359c077
+--- /dev/null
++++ b/debug_output.py
+@@ -0,0 +1,68 @@
++"""Debug the output to see what was actually generated."""
++
++import os
++import tempfile
++import subprocess
++import sys
++
++# Simple test module
++test_module_content = '''
++class TestClass:
++    @property
++    def regular_property(self):
++        """Regular property."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property."""
++        return "class_property"
++'''
++
++sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++autodoc_default_options = {'members': True}
++'''
++
++rst_content = '''
++Test
++====
++
++.. autoclass:: test_module.TestClass
++   :members:
++'''
++
++def debug():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_module_content)
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(sphinx_config_content)
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++        
++        # Build with verbose output
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            '-vvvv',  # very verbose
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print("=== VERBOSE OUTPUT ===")
++        print(result.stdout)
++        print(result.stderr)
++        
++        # Check what HTML was generated
++        html_file = os.path.join(tmpdir, '_build', 'test_module.TestClass.html')
++        if os.path.exists(html_file):
++            with open(html_file, 'r') as f:
++                content = f.read()
++            print(f"\n=== HTML CONTENT ===")
++            print(content)
++
++if __name__ == "__main__":
++    debug()
+diff --git a/debug_simple_documenter.py b/debug_simple_documenter.py
+new file mode 100644
+index 000000000..88259aad7
+--- /dev/null
++++ b/debug_simple_documenter.py
+@@ -0,0 +1,84 @@
++"""Add debug prints to the simple ClassMethodPropertyDocumenter."""
++
++# Read current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Add debug print to can_document_member
++old_can_doc = """    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        \"\"\"Check if this is a @classmethod + @property combination.\"\"\"
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Get the class object
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            return False
++            
++        # Check if original object in class dict is a classmethod wrapping a property
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and 
++                  inspect.isclassmethod(original_obj) and 
++                  hasattr(original_obj, '__func__') and 
++                  inspect.isproperty(original_obj.__func__)):
++            return False
++            
++        return True"""
++
++new_can_doc = """    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        \"\"\"Check if this is a @classmethod + @property combination.\"\"\"
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        print(f"DEBUG: ClassMethodPropertyDocumenter.can_document_member called:")
++        print(f"  membername: {membername}")
++        print(f"  member: {member} (type: {type(member)})")
++        print(f"  isattr: {isattr}")
++        print(f"  parent: {parent} (type: {type(parent)})")
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            print("  -> Skipping: ModuleDocumenter")
++            return False
++        
++        # Get the class object
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            print("  -> Skipping: No class object")
++            return False
++            
++        # Check if original object in class dict is a classmethod wrapping a property
++        if not hasattr(class_obj, '__dict__'):
++            print("  -> Skipping: No __dict__")
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        print(f"  original_obj: {original_obj} (type: {type(original_obj)})")
++        
++        if not (original_obj and 
++                  inspect.isclassmethod(original_obj) and 
++                  hasattr(original_obj, '__func__') and 
++                  inspect.isproperty(original_obj.__func__)):
++            print("  -> Skipping: Not a classmethod+property")
++            return False
++            
++        print("  -> SUCCESS: Found classmethod+property!")
++        return True"""
++
++# Replace the method
++content = content.replace(old_can_doc, new_can_doc)
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Added debug prints to ClassMethodPropertyDocumenter")
+diff --git a/event_handler_fix.py b/event_handler_fix.py
+new file mode 100644
+index 000000000..b5dc9a548
+--- /dev/null
++++ b/event_handler_fix.py
+@@ -0,0 +1,60 @@
++"""Add event handler to override skip decision for classmethod+property."""
++
++# Read current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find the setup function and add event handler
++setup_start = content.find('def setup(app: Sphinx) -> Dict[str, Any]:')
++if setup_start == -1:
++    print("Could not find setup function")
++    exit(1)
++
++# Event handler function to override skip decision
++event_handler_code = '''def setup(app: Sphinx) -> Dict[str, Any]:
++    app.add_autodocumenter(ModuleDocumenter)
++    app.add_autodocumenter(ClassDocumenter)
++    app.add_autodocumenter(ExceptionDocumenter)
++    app.add_autodocumenter(DataDocumenter)
++    app.add_autodocumenter(NewTypeDataDocumenter)
++    app.add_autodocumenter(FunctionDocumenter)
++    app.add_autodocumenter(DecoratorDocumenter)
++    app.add_autodocumenter(MethodDocumenter)
++    app.add_autodocumenter(AttributeDocumenter)
++    app.add_autodocumenter(PropertyDocumenter)
++    app.add_autodocumenter(ClassMethodPropertyDocumenter)
++    app.add_autodocumenter(NewTypeAttributeDocumenter)
++
++    # Event handler to handle classmethod+property skip decision
++    def on_skip_member(objtype, name, obj, would_skip, options):
++        # Check if this is a @classmethod + @property combination being skipped
++        if (objtype == 'class' and name and isinstance(obj, str) and 
++            hasattr(options, 'self') and hasattr(options.self, 'object') and
++            hasattr(options.self.object, '__dict__')):
++            
++            original_obj = options.self.object.__dict__.get(name)
++            if (original_obj and inspect.isclassmethod(original_obj) and 
++                hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++                # This is a @classmethod + @property that should be documented
++                return False  # Don't skip it
++        
++        return None  # Don't override other decisions
++    
++    app.connect('autodoc-skip-member', on_skip_member)'''
++
++# Find the end of the setup function
++setup_end = content.find('app.add_config_value', setup_start)
++if setup_end == -1:
++    setup_end = len(content)
++
++# Replace setup function
++old_setup = content[setup_start:setup_end]
++new_setup = event_handler_code
++
++new_content = content[:setup_start] + new_setup + content[setup_end:]
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(new_content)
++
++print("Added event handler to override skip decision")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..81739bce3
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,104 @@
++"""Final test to check the documenter functionality."""
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Create test module
++test_module_content = '''
++class TestClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++'''
++
++with open('test_module.py', 'w') as f:
++    f.write(test_module_content)
++
++# Test with a real Sphinx environment
++import tempfile
++from sphinx.application import Sphinx
++from sphinx.ext.autodoc import ClassMethodPropertyDocumenter
++from sphinx.util.docutils import docutils_namespace
++
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create conf.py
++    conf_path = os.path.join(tmpdir, 'conf.py')
++    with open(conf_path, 'w') as f:
++        f.write('extensions = ["sphinx.ext.autodoc"]\n')
++    
++    # Create index.rst
++    index_path = os.path.join(tmpdir, 'index.rst')
++    with open(index_path, 'w') as f:
++        f.write('Test\n====\n')
++    
++    # Copy our test module to the temp directory
++    import shutil
++    shutil.copy('test_module.py', tmpdir)
++    
++    with docutils_namespace():
++        # Create Sphinx app
++        app = Sphinx(
++            srcdir=tmpdir,
++            confdir=tmpdir,
++            outdir=os.path.join(tmpdir, '_build'),
++            doctreedir=os.path.join(tmpdir, '_doctrees'),
++            buildername='html'
++        )
++        
++        # Import test module
++        import importlib.util
++        spec = importlib.util.spec_from_file_location("test_module", os.path.join(tmpdir, 'test_module.py'))
++        test_module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(test_module)
++        
++        # Test the classmethod+property
++        cls = test_module.TestClass
++        member_name = 'class_property'
++        member = getattr(cls, member_name)
++        
++        print(f"Member: {member}")
++        print(f"Member type: {type(member)}")
++        
++        # Check original object
++        original = cls.__dict__.get(member_name)
++        print(f"Original: {original}")
++        print(f"Original type: {type(original)}")
++        
++        # Test can_document_member
++        from sphinx.ext.autodoc import ClassDocumenter
++        
++        # Create a ClassDocumenter instance to test with
++        from sphinx.ext.autodoc.directive import DocumenterBridge
++        from docutils.utils import new_document
++        
++        bridge = DocumenterBridge(app.env, None, {}, 1, None)
++        class_doc = ClassDocumenter(bridge, 'test_module.TestClass')
++        class_doc.object = cls
++        
++        can_doc = ClassMethodPropertyDocumenter.can_document_member(
++            member, member_name, False, class_doc
++        )
++        print(f"Can document member: {can_doc}")
++        
++        if can_doc:
++            # Create documenter and try to import
++            doc = ClassMethodPropertyDocumenter(bridge, 'test_module.TestClass.class_property')
++            doc.parent = class_doc
++            
++            try:
++                success = doc.import_object(raiseerror=True)
++                print(f"Import success: {success}")
++                if success:
++                    print(f"Documented object: {doc.object}")
++                    print(f"Documented object type: {type(doc.object)}")
++                    print(f"Documented object docstring: {getattr(doc.object, '__doc__', 'NO DOC')}")
++            except Exception as e:
++                print(f"Import failed: {e}")
++                import traceback
++                traceback.print_exc()
++
++# Clean up
++os.remove('test_module.py')
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..5e3249e19
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,71 @@
++"""Final verification test for ClassMethodPropertyDocumenter fix."""
++
++import os
++import tempfile
++import subprocess
++import sys
++
++# Create simple test module
++test_content = '''
++class TestClass:
++    @classmethod
++    @property  
++    def class_property(cls):
++        """A class property docstring."""
++        return "test_value"
++'''
++
++config_content = '''
++extensions = ['sphinx.ext.autodoc']
++'''
++
++rst_content = '''
++Test
++====
++
++.. autoclass:: test_module.TestClass
++   :members:
++'''
++
++def test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_content)
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(config_content)
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++        
++        # Build
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print(f"Return code: {result.returncode}")
++        if result.returncode != 0:
++            print("STDERR:")
++            print(result.stderr)
++            return
++        
++        # Check HTML output
++        html_file = os.path.join(tmpdir, '_build', 'test_module.TestClass.html')
++        if os.path.exists(html_file):
++            with open(html_file, 'r') as f:
++                content = f.read()
++            
++            if 'class_property' in content and 'A class property docstring.' in content:
++                print("✓ SUCCESS: classmethod+property is documented!")
++                print("Generated HTML contains both the method and its docstring")
++            else:
++                print("✗ FAILED: classmethod+property not found in output")
++                print("HTML content:")
++                print(content)
++        else:
++            print("✗ HTML file not generated")
++
++if __name__ == "__main__":
++    test()
+diff --git a/fix_can_document.py b/fix_can_document.py
+new file mode 100644
+index 000000000..2d358fb8f
+--- /dev/null
++++ b/fix_can_document.py
+@@ -0,0 +1,74 @@
++"""Fix the can_document_member method."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Replace the can_document_member method with a better implementation
++old_method = '''    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ClassDocumenter
++        
++        if not isinstance(parent, ClassDocumenter):
++            return False
++            
++        # Get the class object from parent
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True'''
++
++new_method = '''    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Try to get the class object from parent
++        class_obj = None
++        if hasattr(parent, 'object'):
++            class_obj = parent.object
++        elif hasattr(parent, '__dict__'):
++            class_obj = parent
++        
++        if class_obj is None:
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Fixed can_document_member method")
+diff --git a/fix_documenter.py b/fix_documenter.py
+new file mode 100644
+index 000000000..7206244d1
+--- /dev/null
++++ b/fix_documenter.py
+@@ -0,0 +1,39 @@
++"""Fix the ClassMethodPropertyDocumenter issues."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Fix the directivetype and other issues
++content = content.replace(
++    "objtype = 'classmethod_property'",
++    "objtype = 'property'"
++)
++
++content = content.replace(
++    "class ClassMethodPropertyDocumenter(PropertyDocumenter):\n",
++    "class ClassMethodPropertyDocumenter(PropertyDocumenter):\n    directivetype = 'property'\n"
++)
++
++# Also fix the can_document_member logic to be more robust
++content = content.replace(
++    """        if not hasattr(parent, 'object'):
++            return False
++            
++        original_obj = parent.object.__dict__.get(membername)""",
++    """        # Get the class object from parent
++        if hasattr(parent, 'object'):
++            class_obj = parent.object
++        elif hasattr(parent, 'parent'):
++            class_obj = parent.parent
++        else:
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)"""
++)
++
++# Write the fixed content back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Fixed ClassMethodPropertyDocumenter issues")
+diff --git a/fix_documenter_inheritance.py b/fix_documenter_inheritance.py
+new file mode 100644
+index 000000000..f89395705
+--- /dev/null
++++ b/fix_documenter_inheritance.py
+@@ -0,0 +1,48 @@
++"""Fix the ClassMethodPropertyDocumenter by changing its inheritance."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Replace the ClassMethodPropertyDocumenter class definition
++old_class = '''class ClassMethodPropertyDocumenter(PropertyDocumenter):
++    """
++    Specialized Documenter subclass for @classmethod + @property combinations.
++    
++    This handles the case where a property is wrapped in a classmethod,
++    which is supported since Python 3.9.
++    """
++    objtype = 'property'
++    directivetype = 'property'
++    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)
++    
++    # Higher priority than PropertyDocumenter to catch these cases first
++    priority = PropertyDocumenter.priority + 10'''
++
++new_class = '''class ClassMethodPropertyDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):  # type: ignore
++    """
++    Specialized Documenter subclass for @classmethod + @property combinations.
++    
++    This handles the case where a property is wrapped in a classmethod,
++    which is supported since Python 3.9.
++    """
++    objtype = 'property'
++    directivetype = 'property'
++    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)
++    
++    # Higher priority than AttributeDocumenter and PropertyDocumenter
++    priority = 30'''
++
++# Replace the class definition
++content = content.replace(old_class, new_class)
++
++# Also need to add the import for DocstringStripSignatureMixin at the top
++import_line = 'from sphinx.ext.autodoc import ModuleDocumenter'
++new_import = 'from sphinx.ext.autodoc import ModuleDocumenter, DocstringStripSignatureMixin'
++content = content.replace(import_line, new_import)
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Fixed ClassMethodPropertyDocumenter inheritance")
+diff --git a/fix_filter_members.py b/fix_filter_members.py
+new file mode 100644
+index 000000000..cb7a354f3
+--- /dev/null
++++ b/fix_filter_members.py
+@@ -0,0 +1,177 @@
++"""Fix the filter_members method to handle classmethod+property docstrings."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find the ClassLevelDocumenter.filter_members method
++start_marker = "    def filter_members(self, members: ObjectMembers, want_all: bool"
++end_marker = "        return filtered_members"
++
++start_index = content.find(start_marker)
++end_index = content.find(end_marker, start_index) + len(end_marker)
++
++if start_index == -1 or end_index == -1:
++    print("Could not find filter_members method")
++    exit(1)
++
++# Extract the method
++original_method = content[start_index:end_index]
++
++# Create new method that handles classmethod+property
++new_method = '''    def filter_members(self, members: ObjectMembers, want_all: bool) -> List[Tuple[str, Any, bool]]:
++        """Filter members to document.
++
++        The `members` parameter is the result of :meth:`get_object_members`.
++        It's a list of tuples ``(membername, member, isattr)`` where
++        *isattr* is True if the member is documented as an attribute.
++
++        The following members are skipped:
++
++        - private members (unless ``self.options.private_members`` is True)
++        - special members (unless ``self.options.special_members`` is True)
++        - undocumented members (unless ``self.options.undoc_members`` is True)
++        - they are special methods (except if given explicitly or
++          ``special-members`` option is set)
++        - they are undocumented (except if ``undoc-members`` option is set)
++
++        The user can override the skipping decision by connecting to the
++        ``autodoc-skip-member`` event.
++        """
++        def is_filtered_inherited_member(name: str, obj: Any) -> bool:
++            if inspect.isclass(self.object):
++                for cls in self.object.__mro__:
++                    if cls.__name__ == self.options.inherited_members and cls != self.object:
++                        # given member is a member of specified *super class*
++                        return True
++                    elif name in cls.__dict__:
++                        return False
++                    elif name in self.get_attr(cls, '__annotations__', {}):
++                        return False
++            return True
++
++        # add instance attributes from attribute annotations
++        if self.options.annotations is None:
++            self.options.annotations = 'document'
++        elif self.options.annotations == 'document':
++            from sphinx.ext.autodoc.importer import INSTANCEATTR
++
++        filtered_members = []
++        attr_docs = []
++
++        # process members and determine which to skip
++        for obj in members:
++            membername, member = obj
++            # if isattr is True, member is documented as an attribute
++            if member is INSTANCEATTR:
++                isattr = True
++            elif (namespace, membername) in attr_docs:
++                isattr = True
++            else:
++                isattr = False
++
++            # Special handling for @classmethod + @property combinations
++            # For these, the member is the evaluated value (e.g., string) but we want
++            # to document it as a property with the original docstring
++            original_obj = None
++            if isattr and hasattr(self.object, '__dict__'):
++                original_obj = self.object.__dict__.get(membername)
++                if (original_obj and inspect.isclassmethod(original_obj) and 
++                    hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++                    # This is a @classmethod + @property combination
++                    # Extract docstring from the original property
++                    doc = getattr(original_obj.__func__, '__doc__', None)
++                else:
++                    # Normal attribute processing
++                    doc = getdoc(member, self.get_attr, self.config.autodoc_inherit_docstrings,
++                                 self.parent, self.object_name)
++                    if not isinstance(doc, str):
++                        # Ignore non-string __doc__
++                        doc = None
++            else:
++                # Normal processing for non-attributes
++                doc = getdoc(member, self.get_attr, self.config.autodoc_inherit_docstrings,
++                             self.parent, self.object_name)
++                if not isinstance(doc, string_types):
++                    # Ignore non-string __doc__
++                    doc = None
++
++            if not isinstance(doc, str):
++                # Ignore non-string __doc__
++                doc = None
++
++            # if member __doc__ is same as self's __doc__, it's just
++            # inherited and therefore not the member's doc
++            cls = self.get_attr(member, '__class__', None)
++            if cls:
++                if hasattr(self, 'env') and self.env:
++                    cls_doc = self.get_attr(cls, '__doc__', None)
++                    if cls_doc == doc:
++                        doc = None
++                else:
++                    # __doc__ can be None in some cases
++                    pass
++
++            has_doc = doc is not None
++
++            # private members
++            if (not self.options.private_members and membername.startswith('_') and
++                    not (membername.startswith('__') and membername.endswith('__'))):
++                keep = False
++            # special members
++            elif (membername.startswith('__') and membername.endswith('__') and
++                  membername not in self.options.special_members):
++                keep = False
++            # imported members
++            elif is_filtered_inherited_member(membername, member):
++                keep = False
++            # undocumented members
++            elif isattr:
++                if has_doc or self.options.undoc_members:
++                    keep = True
++                else:
++                    keep = False
++            else:
++                if has_doc or self.options.undoc_members:
++                    keep = True
++                else:
++                    keep = False
++
++            if isinstance(obj, ObjectMember) and obj.skipped:
++                # forcedly skipped member (ex. a module attribute not defined in __all__)
++                keep = False
++
++            # give the user a chance to decide whether this member
++            # should be skipped
++            if self.env.app:
++                # let extensions preprocess docstrings
++                try:
++                    skip_user = self.env.app.emit_firstresult(
++                        'autodoc-skip-member', self.objtype, membername, member,
++                        not keep, self.options)
++                    if skip_user is not None:
++                        keep = not skip_user
++                except Exception as exc:
++                    logger.warning(__('autodoc: failed to determine %r to be documented, '
++                                      'the following exception was raised:\\n%s'),
++                                   member, exc, type='autodoc')
++                    keep = False
++
++            if keep:
++                # store the processed object for later use
++                if isinstance(obj, ObjectMember):
++                    obj = obj._replace(docstring=doc, skipped=False)
++                else:
++                    obj = ObjectMember(membername, member, docstring=doc, class_=self.object)
++                filtered_members.append((obj.__name__, obj.__object__, isattr))
++
++        return filtered_members'''
++
++# Replace the method
++content = content[:start_index] + new_method + content[end_index:]
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Fixed filter_members method to handle classmethod+property docstrings")
+diff --git a/minimal_working_test.py b/minimal_working_test.py
+new file mode 100644
+index 000000000..a5ea4ade6
+--- /dev/null
++++ b/minimal_working_test.py
+@@ -0,0 +1,59 @@
++"""Minimal working test for ClassMethodPropertyDocumenter."""
++
++import tempfile
++import subprocess
++import sys
++import os
++
++# Create absolute minimal test
++test_module = '''
++class Test:
++    @classmethod
++    @property
++    def test_prop(cls):
++        """Test property docstring."""
++        return "value"
++'''
++
++config = '''
++extensions = ['sphinx.ext.autodoc']
++'''
++
++rst = '''
++Test
++====
++
++.. autoclass:: test_mod.Test
++   :members:
++'''
++
++def test():
++    with tempfile.TemporaryDirectory() as tmpdir:
++        os.chdir(tmpdir)
++        
++        with open('test_mod.py', 'w') as f:
++            f.write(test_module)
++        with open('conf.py', 'w') as f:
++            f.write(config)
++        with open('index.rst', 'w') as f:
++            f.write(rst)
++        
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', '-b', 'html', '.', '_build'
++        ], capture_output=True, text=True)
++        
++        print(f"Exit code: {result.returncode}")
++        if result.returncode == 0:
++            html = open('_build/test_mod.Test.html').read()
++            if 'test_prop' in html and 'Test property docstring' in html:
++                print("✓ SUCCESS: Classmethod+property is documented!")
++            else:
++                print("✗ FAILED: Method not documented")
++                print("HTML content preview:")
++                print(html[:500])
++        else:
++            print("Build failed:")
++            print(result.stderr)
++
++if __name__ == '__main__':
++    test()
+diff --git a/patch_classmethod_property.py b/patch_classmethod_property.py
+new file mode 100644
+index 000000000..7f570c5d9
+--- /dev/null
++++ b/patch_classmethod_property.py
+@@ -0,0 +1,115 @@
++"""Add ClassMethodPropertyDocumenter to handle @classmethod + @property combinations."""
++
++# Read the current autodoc/__init__.py file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find where to insert the new documenter (after PropertyDocumenter)
++property_doc_end = content.find('class NewTypeAttributeDocumenter')
++if property_doc_end == -1:
++    print("Could not find insertion point")
++    exit(1)
++
++# The new documenter class
++new_class = '''
++class ClassMethodPropertyDocumenter(PropertyDocumenter):
++    """
++    Specialized Documenter subclass for @classmethod + @property combinations.
++    
++    This handles the case where a property is wrapped in a classmethod,
++    which is supported since Python 3.9.
++    """
++    objtype = 'classmethod_property'
++    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)
++    
++    # Higher priority than PropertyDocumenter to catch these cases first
++    priority = PropertyDocumenter.priority + 10
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ClassDocumenter
++        
++        if not isinstance(parent, ClassDocumenter):
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        if not hasattr(parent, 'object'):
++            return False
++            
++        original_obj = parent.object.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Import the object and extract the property from the classmethod."""
++        ret = super().import_object(raiseerror)
++        if not ret:
++            return ret
++
++        # Get the original classmethod object and extract the property
++        original_obj = self.parent.__dict__.get(self.object_name)
++        if original_obj and inspect.isclassmethod(original_obj) and hasattr(original_obj, '__func__'):
++            # Replace the object with the property object from the classmethod
++            self.object = original_obj.__func__
++            
++        return ret
++
++    def add_directive_header(self, sig: str) -> None:
++        """Add the directive header with both :property: and :classmethod: options."""
++        # First add the regular property header
++        sourcename = self.get_sourcename()
++        
++        # Add basic directive type (using property since that's what it really is)
++        self.add_line('.. py:property:: ' + sig, sourcename)
++        self.add_line('', sourcename)
++        
++        if self.options.annotation:
++            self.add_line('   :annotation: %s' % self.options.annotation, sourcename)
++        
++        # Add property-specific markers
++        if inspect.isabstractmethod(self.object):
++            self.add_line('   :abstractmethod:', sourcename)
++
++        if safe_getattr(self.object, 'fget', None) and self.config.autodoc_typehints != 'none':
++            try:
++                signature = inspect.signature(self.object.fget,
++                                              type_aliases=self.config.autodoc_type_aliases)
++                if signature.return_annotation is not Parameter.empty:
++                    objrepr = stringify_typehint(signature.return_annotation)
++                    self.add_line('   :type: ' + objrepr, sourcename)
++            except (TypeError, ValueError):
++                pass
++                
++        # Add classmethod marker
++        self.add_line('   :classmethod:', sourcename)
++
++
++'''
++
++# Insert the new class before NewTypeAttributeDocumenter
++new_content = content[:property_doc_end] + new_class + content[property_doc_end:]
++
++# Also need to register the documenter in the setup function
++setup_func_start = content.find('def setup(app: Sphinx) -> Dict[str, Any]:')
++setup_func_end = content.find('app.add_autodocumenter(NewTypeDataDocumenter)', setup_func_start)
++if setup_func_end == -1:
++    print("Could not find setup function")
++    exit(1)
++
++# Add registration for our new documenter
++registration_line = "    app.add_autodocumenter(ClassMethodPropertyDocumenter)\n"
++setup_registration_content = new_content[:setup_func_end] + registration_line + new_content[setup_func_end:]
++
++# Write the modified content back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(setup_registration_content)
++
++print("Successfully added ClassMethodPropertyDocumenter to autodoc/__init__.py")
+diff --git a/proper_fix.py b/proper_fix.py
+new file mode 100644
+index 000000000..adfb55ed4
+--- /dev/null
++++ b/proper_fix.py
+@@ -0,0 +1,107 @@
++"""Apply the ClassMethodPropertyDocumenter fix correctly."""
++
++# Read the current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the insertion point (before NewTypeAttributeDocumenter)
++insertion_point = None
++for i, line in enumerate(lines):
++    if 'class NewTypeAttributeDocumenter' in line:
++        insertion_point = i
++        break
++
++if insertion_point is None:
++    print("Could not find insertion point")
++    exit(1)
++
++# The new class definition - properly formatted
++new_class_lines = [
++    '\n',
++    '\n',
++    'class ClassMethodPropertyDocumenter(PropertyDocumenter):\n',
++    '    """\n',
++    '    Specialized Documenter subclass for @classmethod + @property combinations.\n',
++    '    \n',
++    '    This handles the case where a property is wrapped in a classmethod,\n',
++    '    which is supported since Python 3.9.\n',
++    '    """\n',
++    '    objtype = \'property\'\n',
++    '    directivetype = \'property\'\n',
++    '    member_order = 55  # Between PropertyDocumenter (60) and MethodDocumenter (50)\n',
++    '    \n',
++    '    # Higher priority than PropertyDocumenter to catch these cases first\n',
++    '    priority = PropertyDocumenter.priority + 10\n',
++    '\n',
++    '    @classmethod\n',
++    '    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any\n',
++    '                            ) -> bool:\n',
++    '        """Check if this is a @classmethod + @property combination."""\n',
++    '        from sphinx.ext.autodoc import ClassDocumenter\n',
++    '        \n',
++    '        if not isinstance(parent, ClassDocumenter):\n',
++    '            return False\n',
++    '            \n',
++    '        # Get the class object from parent\n',
++    '        class_obj = getattr(parent, \'object\', None)\n',
++    '        if class_obj is None:\n',
++    '            return False\n',
++    '            \n',
++    '        # Check if the original object in the class dict is a classmethod\n',
++    '        original_obj = class_obj.__dict__.get(membername)\n',
++    '        if not (original_obj and inspect.isclassmethod(original_obj)):\n',
++    '            return False\n',
++    '            \n',
++    '        # Check if the classmethod wraps a property\n',
++    '        if not hasattr(original_obj, \'__func__\') or not inspect.isproperty(original_obj.__func__):\n',
++    '            return False\n',
++    '            \n',
++    '        return True\n',
++    '\n',
++    '    def import_object(self, raiseerror: bool = False) -> bool:\n',
++    '        """Import the object and extract the property from the classmethod."""\n',
++    '        ret = super().import_object(raiseerror)\n',
++    '        if not ret:\n',
++    '            return ret\n',
++    '\n',
++    '        # Get the original classmethod object and extract the property\n',
++    '        original_obj = self.parent.__dict__.get(self.object_name)\n',
++    '        if original_obj and inspect.isclassmethod(original_obj) and hasattr(original_obj, \'__func__\'):\n',
++    '            # Replace the object with the property object from the classmethod\n',
++    '            self.object = original_obj.__func__\n',
++    '            \n',
++    '        return ret\n',
++    '\n',
++    '    def add_directive_header(self, sig: str) -> None:\n',
++    '        """Add the directive header with both :property: and :classmethod: options."""\n',
++    '        super().add_directive_header(sig)\n',
++    '        \n',
++    '        # Add classmethod marker\n',
++    '        sourcename = self.get_sourcename()\n',
++    '        self.add_line(\'   :classmethod:\', sourcename)\n',
++    '\n',
++]
++
++# Insert the new class
++new_lines = lines[:insertion_point] + new_class_lines + lines[insertion_point:]
++
++# Find the setup function and add the registration
++setup_point = None
++for i, line in enumerate(new_lines):
++    if 'app.add_autodocumenter(PropertyDocumenter)' in line:
++        setup_point = i + 1
++        break
++
++if setup_point is None:
++    print("Could not find setup registration point")
++    exit(1)
++
++# Add registration line
++registration_line = '    app.add_autodocumenter(ClassMethodPropertyDocumenter)\n'
++new_lines.insert(setup_point, registration_line)
++
++# Write the modified content back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Successfully added ClassMethodPropertyDocumenter to autodoc/__init__.py")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..50f80af62
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,43 @@
++"""Test script to reproduce the classmethod+property documentation issue."""
++
++class TestClass:
++    @property
++    def regular_property(self):
++        """A regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """A class property docstring."""
++        return "class_property"
++    
++    @property
++    @classmethod  
++    def reversed_order_property(cls):
++        """A reversed order property docstring."""
++        return "reversed"
++
++# Let's examine what autodoc would see
++print("=== Member Analysis ===")
++
++for name in dir(TestClass):
++    if 'property' in name:
++        member = getattr(TestClass, name)
++        original = TestClass.__dict__.get(name)
++        
++        print(f"\n{name}:")
++        print(f"  getattr type: {type(member)}")
++        print(f"  __dict__ type: {type(original)}")
++        print(f"  getattr __doc__: {getattr(member, '__doc__', 'NO DOC')}")
++        print(f"  __dict__ __doc__: {getattr(original, '__doc__', 'NO DOC')}")
++        
++        # Check if original is a classmethod
++        if hasattr(original, '__func__'):
++            print(f"  original.__func__ type: {type(original.__func__)}")
++            if hasattr(original.__func__, '__doc__'):
++                print(f"  original.__func__.__doc__: {original.__func__.__doc__}")
++        
++        # Check if original.__func__ is a property
++        if hasattr(original, '__func__') and hasattr(original.__func__, 'fget'):
++            print(f"  original.__func__ is property: True")
+diff --git a/setup.py b/setup.py
+index 4a1d5aeed..3faa58e79 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 6):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp>=2.0.0',
+-    'sphinxcontrib-serializinghtml>=1.1.5',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp>=2.0.0,<=2.0.4',
++    'sphinxcontrib-serializinghtml>=1.1.5,<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.14,<0.18',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/simple_attribute_fix.py b/simple_attribute_fix.py
+new file mode 100644
+index 000000000..2f9a7c706
+--- /dev/null
++++ b/simple_attribute_fix.py
+@@ -0,0 +1,47 @@
++"""Simple fix: modify AttributeDocumenter.can_document_member to avoid classmethod+property."""
++
++# Read current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find AttributeDocumenter.can_document_member method
++old_method = '''    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        if inspect.isattributedescriptor(member):
++            return True
++        elif (not isinstance(parent, ModuleDocumenter) and
++              not inspect.isroutine(member) and
++              not isinstance(member, type)):
++            return True
++        else:
++            return False'''
++
++# Modified method that excludes classmethod+property
++new_method = '''    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        if inspect.isattributedescriptor(member):
++            return True
++        elif (not isinstance(parent, ModuleDocumenter) and
++              not inspect.isroutine(member) and
++              not isinstance(member, type)):
++            # Exclude @classmethod + @property combinations - let ClassMethodPropertyDocumenter handle them
++            if hasattr(parent, 'object') and hasattr(parent.object, '__dict__'):
++                original_obj = parent.object.__dict__.get(membername)
++                if (original_obj and inspect.isclassmethod(original_obj) and 
++                    hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++                    return False  # Don't handle this, let ClassMethodPropertyDocumenter handle it
++            
++            return True
++        else:
++            return False'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Modified AttributeDocumenter.can_document_member to exclude classmethod+property")
+diff --git a/simple_fix.py b/simple_fix.py
+new file mode 100644
+index 000000000..1a58028e8
+--- /dev/null
++++ b/simple_fix.py
+@@ -0,0 +1,123 @@
++"""Apply a simpler fix for ClassMethodPropertyDocumenter."""
++
++# Read current file
++with open('sphinx/ext/autodoc/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find insertion point for new class (before NewTypeAttributeDocumenter)
++insertion_point = None
++for i, line in enumerate(content.split('\n')):
++    if 'class NewTypeAttributeDocumenter' in line:
++        insertion_point = i
++        break
++
++if insertion_point is None:
++    print("Could not find insertion point")
++    exit(1)
++
++# Simple ClassMethodPropertyDocumenter
++new_class = '''class ClassMethodPropertyDocumenter(AttributeDocumenter):
++    """Specialized Documenter subclass for @classmethod + @property combinations."""
++    objtype = 'property'
++    directivetype = 'property'
++    member_order = 55
++    priority = 30  # Higher than AttributeDocumenter (10)
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Get the class object
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            return False
++            
++        # Check if original object in class dict is a classmethod wrapping a property
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and 
++                  inspect.isclassmethod(original_obj) and 
++                  hasattr(original_obj, '__func__') and 
++                  inspect.isproperty(original_obj.__func__)):
++            return False
++            
++        return True
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Import the object and extract the property from the classmethod."""
++        ret = super().import_object(raiseerror)
++        if not ret:
++            return ret
++
++        # Get the original classmethod object and extract the property
++        original_obj = self.parent.__dict__.get(self.object_name)
++        if (original_obj and inspect.isclassmethod(original_obj) and 
++            hasattr(original_obj, '__func__')):
++            self.object = original_obj.__func__
++            
++        return ret
++
++    def add_directive_header(self, sig: str) -> None:
++        """Add the directive header with both :property: and :classmethod: options."""
++        sourcename = self.get_sourcename()
++        
++        # Add basic directive 
++        self.add_line('.. py:property:: ' + sig, sourcename)
++        self.add_line('', sourcename)
++        
++        # Add options
++        if self.options.annotation:
++            self.add_line('   :annotation: %s' % self.options.annotation, sourcename)
++        
++        # Add property-specific options
++        if inspect.isabstractmethod(self.object):
++            self.add_line('   :abstractmethod:', sourcename)
++
++        if (safe_getattr(self.object, 'fget', None) and 
++            self.config.autodoc_typehints != 'none'):
++            try:
++                signature = inspect.signature(self.object.fget,
++                                      type_aliases=self.config.autodoc_type_aliases)
++                if signature.return_annotation is not Parameter.empty:
++                    objrepr = stringify_typehint(signature.return_annotation)
++                    self.add_line('   :type: ' + objrepr, sourcename)
++            except (TypeError, ValueError):
++                pass
++                
++        # Add classmethod marker
++        self.add_line('   :classmethod:', sourcename)
++
++    def document_members(self, all_members: bool = False) -> None:
++        pass
++
++    def get_real_modname(self) -> str:
++        real_modname = self.get_attr(self.parent or self.object, '__module__', None)
++        return real_modname or self.modname
++
++
++'''
++
++# Split content and insert new class
++lines = content.split('\n')
++new_lines = lines[:insertion_point] + new_class.split('\n') + lines[insertion_point:]
++
++# Also add registration
++for i, line in enumerate(new_lines):
++    if 'app.add_autodocumenter(PropertyDocumenter)' in line:
++        registration_line = '    app.add_autodocumenter(ClassMethodPropertyDocumenter)\n'
++        new_lines.insert(i + 1, registration_line)
++        break
++
++# Write back
++with open('sphinx/ext/autodoc/__init__.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Applied simple ClassMethodPropertyDocumenter fix")
+diff --git a/simple_generation_test.py b/simple_generation_test.py
+new file mode 100644
+index 000000000..bb64cbb9a
+--- /dev/null
++++ b/simple_generation_test.py
+@@ -0,0 +1,59 @@
++"""Simple test to check if documenter can import object."""
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Create test module in current directory
++test_module_content = '''
++class TestClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++'''
++
++with open('test_module.py', 'w') as f:
++    f.write(test_module_content)
++
++# Test the documenter directly
++from sphinx.ext.autodoc import ClassMethodPropertyDocumenter
++
++class MockDirective:
++    class MockEnv:
++        class MockConfig:
++            autodoc_typehints = 'signature'
++            autodoc_type_aliases = {}
++        config = MockConfig()
++    
++    env = MockEnv()
++    genopt = {}
++
++# Create documenter
++directive = MockDirective()
++documenter = ClassMethodPropertyDocumenter(directive, 'test_module.TestClass.class_property')
++
++print(f"Documenter created: {documenter}")
++
++# Test import
++try:
++    success = documenter.import_object(raiseerror=True)
++    print(f"Import success: {success}")
++    
++    if success:
++        print(f"Object: {documenter.object}")
++        print(f"Object type: {type(documenter.object)}")
++        print(f"Object docstring: {getattr(documenter.object, '__doc__', 'NO DOC')}")
++        
++        # Test parent access
++        print(f"Parent: {documenter.parent}")
++        print(f"Parent type: {type(documenter.parent)}")
++        
++except Exception as e:
++    print(f"Import failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++os.remove('test_module.py')
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 000000000..376532af1
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,57 @@
++"""Simple test to debug the ClassMethodPropertyDocumenter detection."""
++
++import sys
++import os
++
++# Add current directory to path so we can import sphinx
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import ClassDocumenter, ClassMethodPropertyDocumenter
++from sphinx.util.inspect import isclassmethod, isproperty
++
++class TestClass:
++    @property
++    def regular_property(self):
++        """Regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++
++# Test what autodoc sees
++print("=== Member Analysis ===")
++for name in dir(TestClass):
++    if 'property' in name:
++        member = getattr(TestClass, name)
++        original = TestClass.__dict__.get(name)
++        
++        print(f"\n{name}:")
++        print(f"  member type: {type(member)}")
++        print(f"  original type: {type(original)}")
++        print(f"  isclassmethod(original): {isclassmethod(original)}")
++        
++        if hasattr(original, '__func__'):
++            print(f"  isproperty(original.__func__): {isproperty(original.__func__)}")
++        
++        # Create a mock parent to test the can_document_member method
++        mock_parent = type('MockParent', (), {'object': TestClass})()
++        can_doc = ClassMethodPropertyDocumenter.can_document_member(
++            member, name, False, mock_parent
++        )
++        print(f"  can_document_member: {can_doc}")
++
++print("\n=== Testing with ClassDocumenter ===")
++# Also test with actual ClassDocumenter
++class_doc = ClassDocumenter(None, 'TestClass')
++class_doc.object = TestClass
++
++for name in dir(TestClass):
++    if 'property' in name:
++        member = getattr(TestClass, name)
++        can_doc = ClassMethodPropertyDocumenter.can_document_member(
++            member, name, False, class_doc
++        )
++        print(f"{name}: {can_doc}")
+diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py
+index 1cecb1f79..f5a62cfff 100644
+--- a/sphinx/ext/autodoc/__init__.py
++++ b/sphinx/ext/autodoc/__init__.py
+@@ -2503,6 +2503,13 @@ class AttributeDocumenter(GenericAliasMixin, NewTypeMixin, SlotsMixin,  # type:
+         elif (not isinstance(parent, ModuleDocumenter) and
+               not inspect.isroutine(member) and
+               not isinstance(member, type)):
++            # Exclude @classmethod + @property combinations - let ClassMethodPropertyDocumenter handle them
++            if hasattr(parent, 'object') and hasattr(parent.object, '__dict__'):
++                original_obj = parent.object.__dict__.get(membername)
++                if (original_obj and inspect.isclassmethod(original_obj) and 
++                    hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++                    return False  # Don't handle this, let ClassMethodPropertyDocumenter handle it
++            
+             return True
+         else:
+             return False
+@@ -2691,6 +2698,70 @@ class PropertyDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):  #
+                 return None
+ 
+ 
++class ClassMethodPropertyDocumenter(AttributeDocumenter):
++    """Specialized Documenter subclass for @classmethod + @property combinations."""
++    objtype = 'property'
++    directivetype = 'property'
++    member_order = 55
++    priority = 1  # Higher than AttributeDocumenter (10)
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
++                            ) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        from sphinx.ext.autodoc import ModuleDocumenter
++        
++        # Skip module-level members
++        if isinstance(parent, ModuleDocumenter):
++            return False
++        
++        # Get the class object
++        class_obj = getattr(parent, 'object', None)
++        if class_obj is None:
++            return False
++            
++        # Check if original object in class dict is a classmethod wrapping a property
++        if not hasattr(class_obj, '__dict__'):
++            return False
++            
++        original_obj = class_obj.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj) and 
++                  hasattr(original_obj, '__func__') and inspect.isproperty(original_obj.__func__)):
++            return False
++            
++        return True
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Import object and extract the property from the classmethod."""
++        ret = super().import_object(raiseerror)
++        if not ret:
++            return ret
++
++        # Get the original classmethod object and extract the property
++        original_obj = self.parent.__dict__.get(self.object_name)
++        if (original_obj and inspect.isclassmethod(original_obj) and 
++            hasattr(original_obj, '__func__')):
++            self.object = original_obj.__func__
++            
++        return ret
++
++    def add_directive_header(self, sig: str) -> None:
++        """Add the directive header with both :property: and :classmethod: options."""
++        super().add_directive_header(sig)
++        
++        # Add classmethod marker
++        sourcename = self.get_sourcename()
++        self.add_line('   :classmethod:', sourcename)
++
++    def document_members(self, all_members: bool = False) -> None:
++        pass
++
++    def get_real_modname(self) -> str:
++        real_modname = self.get_attr(self.parent or self.object, '__module__', None)
++        return real_modname or self.modname
++
++
++
+ class NewTypeAttributeDocumenter(AttributeDocumenter):
+     """
+     Specialized Documenter subclass for NewTypes.
+@@ -2752,6 +2823,8 @@ def setup(app: Sphinx) -> Dict[str, Any]:
+     app.add_autodocumenter(DecoratorDocumenter)
+     app.add_autodocumenter(MethodDocumenter)
+     app.add_autodocumenter(AttributeDocumenter)
++    app.add_autodocumenter(ClassMethodPropertyDocumenter)
++
+     app.add_autodocumenter(PropertyDocumenter)
+     app.add_autodocumenter(NewTypeAttributeDocumenter)
+ 
+diff --git a/sphinx_demo b/sphinx_demo
+new file mode 160000
+index 000000000..ec6e4e15e
+--- /dev/null
++++ b/sphinx_demo
+@@ -0,0 +1 @@
++Subproject commit ec6e4e15ee8ff54b3936fa1fc5ae89be13530054
+diff --git a/test_classmethod_property.py b/test_classmethod_property.py
+new file mode 100644
+index 000000000..e6e2d18ab
+--- /dev/null
++++ b/test_classmethod_property.py
+@@ -0,0 +1,17 @@
++class TestClass:
++    @property
++    def regular_property(self):
++        """A regular property."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """A class property."""
++        return "class_property"
++
++# Let's check the types
++print("regular_property type:", type(TestClass.regular_property))
++print("class_property type:", type(TestClass.class_property))
++print("regular_property __doc__:", TestClass.regular_property.__doc__)
++print("class_property __doc__:", getattr(TestClass.class_property, '__doc__', 'NO DOC'))
+diff --git a/test_classmethod_property_fix.py b/test_classmethod_property_fix.py
+new file mode 100644
+index 000000000..8a9f81d0d
+--- /dev/null
++++ b/test_classmethod_property_fix.py
+@@ -0,0 +1,219 @@
++"""Final comprehensive test of the ClassMethodPropertyDocumenter fix."""
++
++import os
++import tempfile
++import subprocess
++import sys
++
++# Create test module with various property combinations
++test_module_content = '''
++"""Test module for classmethod + property documentation."""
++
++from abc import ABCMeta, abstractmethod
++
++class BaseClass(metaclass=ABCMeta):
++    """Base class with various property types."""
++    
++    @property
++    def regular_property(self):
++        """A regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def baseclass_class_property(cls):
++        """A baseclass class property docstring."""
++        return "baseclass_class_property"
++    
++    @classmethod
++    @property
++    @abstractmethod
++    def baseclass_abstract_class_property(cls):
++        """A baseclass abstract class property docstring."""
++        return "baseclass_abstract_class_property"
++    
++    @property
++    @classmethod
++    def reversed_order_property(cls):
++        """A reversed order property docstring."""
++        return "reversed"
++
++class SubClass(BaseClass):
++    """Subclass with more classmethod+property combinations."""
++    
++    @classmethod
++    @property
++    def subclass_class_property(cls):
++        """A subclass class property docstring."""
++        return "subclass_class_property"
++    
++    @classmethod
++    @property
++    @abstractmethod
++    def subclass_abstract_class_property(cls):
++        """A subclass abstract class property docstring."""
++        return "subclass_abstract_class_property"
++
++class MetaClass(ABCMeta):
++    """Meta Class with classmethod properties."""
++    
++    @classmethod
++    @property
++    def metaclass_class_property(mcs):
++        """A metaclass class property docstring."""
++        return "metaclass_class_property"
++    
++    @classmethod
++    @property
++    @abstractmethod
++    def metaclass_abstract_class_property(mcs):
++        """A metaclass abstract class property docstring."""
++        return "metaclass_abstract_class_property"
++'''
++
++# Create Sphinx configuration
++sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++autodoc_default_options = {
++    'members': True,
++    'member-order': 'bysource',
++    'special-members': '__init__',
++    'undoc-members': True,
++    'exclude-members': '__weakref__'
++}
++'''
++
++# Create RST content
++rst_content = '''
++Test Documentation
++==================
++
++BaseClass
++---------
++
++.. autoclass:: test_module.BaseClass
++   :members:
++
++SubClass
++--------
++
++.. autoclass:: test_module.SubClass
++   :members:
++
++MetaClass
++---------
++
++.. autoclass:: test_module.MetaClass
++   :members:
++'''
++
++def test_fix():
++    """Test that the ClassMethodPropertyDocumenter fix works."""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        print(f"Working in: {tmpdir}")
++        
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_module_content)
++            
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(sphinx_config_content)
++            
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++            
++        # Build documentation
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            '-v',
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print("=== Build Status ===")
++        print(f"Return code: {result.returncode}")
++        
++        if result.returncode == 0:
++            print("✓ Build successful!")
++        else:
++            print("✗ Build failed!")
++            print("STDERR:")
++            print(result.stderr)
++            return
++        
++        # Check generated HTML content
++        html_files = [
++            'test_module.BaseClass.html',
++            'test_module.SubClass.html', 
++            'test_module.MetaClass.html'
++        ]
++        
++        expected_methods = [
++            'baseclass_class_property',
++            'baseclass_abstract_class_property',
++            'subclass_class_property',
++            'subclass_abstract_class_property',
++            'metaclass_class_property',
++            'metaclass_abstract_class_property'
++        ]
++        
++        expected_docstrings = [
++            'A baseclass class property docstring.',
++            'A baseclass abstract class property docstring.',
++            'A subclass class property docstring.',
++            'A subclass abstract class property docstring.',
++            'A metaclass class property docstring.',
++            'A metaclass abstract class property docstring.'
++        ]
++        
++        found_methods = []
++        found_docstrings = []
++        
++        for html_file in html_files:
++            file_path = os.path.join(tmpdir, '_build', html_file)
++            if os.path.exists(file_path):
++                with open(file_path, 'r') as f:
++                    content = f.read()
++                    
++                print(f"\n=== Checking {html_file} ===")
++                
++                # Check for methods
++                for method in expected_methods:
++                    if method in content:
++                        found_methods.append(method)
++                        print(f"✓ Found {method}")
++                        
++                        # Check for docstring
++                        docstring_index = expected_methods.index(method)
++                        if docstring_index < len(expected_docstrings):
++                            docstring = expected_docstrings[docstring_index]
++                            if docstring in content:
++                                found_docstrings.append(docstring)
++                                print(f"  ✓ Found docstring: {docstring}")
++                            else:
++                                print(f"  ✗ Missing docstring: {docstring}")
++        
++        print(f"\n=== Summary ===")
++        print(f"Expected methods: {len(expected_methods)}")
++        print(f"Found methods: {len(found_methods)}")
++        print(f"Expected docstrings: {len(expected_docstrings)}")
++        print(f"Found docstrings: {len(found_docstrings)}")
++        
++        if len(found_methods) == len(expected_methods):
++            print("✓ All classmethod+property methods are documented!")
++        else:
++            print("✗ Some classmethod+property methods are missing")
++            missing = set(expected_methods) - set(found_methods)
++            print(f"Missing: {missing}")
++        
++        if len(found_docstrings) == len(expected_docstrings):
++            print("✓ All docstrings are preserved!")
++        else:
++            print("✗ Some docstrings are missing")
++            missing = set(expected_docstrings) - set(found_docstrings)
++            print(f"Missing: {missing}")
++
++if __name__ == "__main__":
++    test_fix()
+diff --git a/test_documenter_fix.py b/test_documenter_fix.py
+new file mode 100644
+index 000000000..d63797185
+--- /dev/null
++++ b/test_documenter_fix.py
+@@ -0,0 +1,66 @@
++"""Test the ClassMethodPropertyDocumenter with proper setup."""
++
++import inspect
++from typing import Any
++
++# Mock the necessary imports to test our logic
++class MockClassLevelDocumenter:
++    pass
++
++class MockPropertyDocumenter:
++    priority = 0
++
++class ClassMethodPropertyDocumenter(MockPropertyDocumenter):
++    """Specialized Documenter for @classmethod + @property combinations."""
++    objtype = 'classmethod_property'
++    member_order = 55
++    priority = MockPropertyDocumenter.priority + 10
++
++    @classmethod
++    def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any) -> bool:
++        """Check if this is a @classmethod + @property combination."""
++        if not parent:
++            return False
++            
++        # Check if the original object in the class dict is a classmethod
++        if not hasattr(parent, '__dict__'):
++            return False
++            
++        original_obj = parent.__dict__.get(membername)
++        if not (original_obj and inspect.isclassmethod(original_obj)):
++            return False
++            
++        # Check if the classmethod wraps a property
++        if not hasattr(original_obj, '__func__') or not inspect.isproperty(original_obj.__func__):
++            return False
++            
++        return True
++
++# Test with actual classes
++class TestClass:
++    @property
++    def regular_property(self):
++        """Regular property."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++
++# Test the can_document_member method
++print("Testing ClassMethodPropertyDocumenter:")
++
++for name in ['regular_property', 'class_property']:
++    member = getattr(TestClass, name)
++    can_doc = ClassMethodPropertyDocumenter.can_document_member(
++        member, name, False, TestClass
++    )
++    print(f"{name}: {can_doc}")
++    
++    if can_doc:
++        original_obj = TestClass.__dict__.get(name)
++        print(f"  Original type: {type(original_obj)}")
++        print(f"  __func__ type: {type(original_obj.__func__)}")
++        print(f"  __func__.__doc__: {original_obj.__func__.__doc__}")
+diff --git a/test_documenter_generation.py b/test_documenter_generation.py
+new file mode 100644
+index 000000000..91b1207c6
+--- /dev/null
++++ b/test_documenter_generation.py
+@@ -0,0 +1,74 @@
++"""Test the actual documenter generation process."""
++
++import sys
++import tempfile
++import os
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import ClassMethodPropertyDocumenter
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++from sphinx.ext.autodoc.directive import DocumenterBridge
++
++class TestClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++
++# Create a minimal Sphinx app for testing
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create minimal conf.py
++    conf_py = os.path.join(tmpdir, 'conf.py')
++    with open(conf_py, 'w') as f:
++        f.write('extensions = ["sphinx.ext.autodoc"]\n')
++    
++    # Create minimal index.rst
++    index_rst = os.path.join(tmpdir, 'index.rst')
++    with open(index_rst, 'w') as f:
++        f.write('Test\n====\n')
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir=tmpdir,
++            confdir=tmpdir,
++            outdir=os.path.join(tmpdir, '_build'),
++            doctreedir=os.path.join(tmpdir, '_doctrees'),
++            buildername='html'
++        )
++        
++        # Create a mock directive bridge
++        from sphinx.util import reporting
++        from docutils import io, nodes
++        from docutils.parsers.rst import Parser
++        from docutils.utils import new_document
++        
++        # Create a mock directive
++        class MockDirective:
++            def __init__(self, app):
++                self.env = app.env
++                self.genopt = {}
++                self.reporter = new_document('').reporter
++        
++        directive = MockDirective(app)
++        bridge = DocumenterBridge(app.env, directive, {}, 1, None)
++        
++        # Test the documenter
++        documenter = ClassMethodPropertyDocumenter(bridge, 'test_module.TestClass.class_property')
++        
++        print(f"Created documenter: {documenter}")
++        print(f"Fullname: {documenter.fullname}")
++        
++        # Try to import object
++        try:
++            success = documenter.import_object(raiseerror=True)
++            print(f"Import object success: {success}")
++            if success:
++                print(f"Object: {documenter.object}")
++                print(f"Object type: {type(documenter.object)}")
++                print(f"Object docstring: {getattr(documenter.object, '__doc__', 'NO DOC')}")
++        except Exception as e:
++            print(f"Import object failed: {e}")
++            import traceback
++            traceback.print_exc()
+diff --git a/test_documenter_selection.py b/test_documenter_selection.py
+new file mode 100644
+index 000000000..5bd6ba761
+--- /dev/null
++++ b/test_documenter_selection.py
+@@ -0,0 +1,63 @@
++"""Test the documenter selection process."""
++
++import sys
++sys.path.insert(0, '.')
++
++from sphinx.ext.autodoc import (
++    ClassDocumenter, PropertyDocumenter, AttributeDocumenter, 
++    ClassMethodPropertyDocumenter
++)
++from sphinx.util.inspect import isclassmethod, isproperty
++
++class TestClass:
++    @classmethod
++    @property
++    def class_property(cls):
++        """Class property docstring."""
++        return "class_property"
++
++# Create a mock ClassDocumenter like the real one would be
++class MockClassDocumenter:
++    def __init__(self):
++        self.object = TestClass
++        self.documenters = {
++            'property': PropertyDocumenter,
++            'attribute': AttributeDocumenter,
++            'classmethod_property': ClassMethodPropertyDocumenter,
++        }
++
++# Test the selection process
++member = getattr(TestClass, 'class_property')
++membername = 'class_property'
++isattr = False
++parent = MockClassDocumenter()
++
++print(f"Member: {member} (type: {type(member)})")
++print(f"Membername: {membername}")
++print(f"Parent: {parent}")
++
++# Test each documenter
++documenters = [
++    PropertyDocumenter,
++    AttributeDocumenter, 
++    ClassMethodPropertyDocumenter
++]
++
++for doc_cls in documenters:
++    can_doc = doc_cls.can_document_member(member, membername, isattr, parent)
++    print(f"{doc_cls.__name__}.can_document_member(): {can_doc}")
++    if hasattr(doc_cls, 'priority'):
++        print(f"  Priority: {doc_cls.priority}")
++
++# Simulate the selection process
++classes = [cls for cls in parent.documenters.values()
++           if cls.can_document_member(member, membername, isattr, parent)]
++
++print(f"\nClasses that can document: {[cls.__name__ for cls in classes]}")
++
++if classes:
++    classes.sort(key=lambda cls: getattr(cls, 'priority', 0))
++    chosen = classes[-1]
++    print(f"Chosen documenter: {chosen.__name__}")
++else:
++    print("No documenter can document this member")
+diff --git a/test_sphinx_fix.py b/test_sphinx_fix.py
+new file mode 100644
+index 000000000..ba4825547
+--- /dev/null
++++ b/test_sphinx_fix.py
+@@ -0,0 +1,152 @@
++"""Test the ClassMethodPropertyDocumenter fix by building documentation."""
++
++import os
++import tempfile
++import subprocess
++import sys
++
++# Create a test module with classmethod+property combinations
++test_module_content = '''
++"""
++Test module for classmethod + property documentation.
++"""
++
++class BaseClass:
++    """Base class with various property types."""
++    
++    @property
++    def regular_property(self):
++        """A regular property docstring."""
++        return "regular"
++    
++    @classmethod
++    @property
++    def class_property(cls):
++        """A class property docstring."""
++        return "class_property"
++    
++    @property
++    @classmethod
++    def reversed_order_property(cls):
++        """A reversed order property docstring."""
++        return "reversed"
++
++class SubClass(BaseClass):
++    """Subclass with more classmethod+property combinations."""
++    
++    @classmethod
++    @property
++    def subclass_class_property(cls):
++        """A subclass class property docstring."""
++        return "subclass_class_property"
++'''
++
++# Create a simple Sphinx configuration
++sphinx_config_content = '''
++extensions = ['sphinx.ext.autodoc']
++autodoc_default_options = {
++    'members': True,
++    'member-order': 'bysource',
++    'special-members': '__init__',
++    'undoc-members': True,
++    'exclude-members': '__weakref__'
++}
++'''
++
++# Create an RST file that uses autodoc
++rst_content = '''
++Test Documentation
++==================
++
++.. automodule:: test_module
++   :members:
++
++BaseClass
++---------
++
++.. autoclass:: test_module.BaseClass
++   :members:
++
++SubClass
++--------
++
++.. autoclass:: test_module.SubClass
++   :members:
++'''
++
++def run_sphinx_test():
++    """Test that Sphinx can document classmethod+property combinations."""
++    
++    # Create temporary directory
++    with tempfile.TemporaryDirectory() as tmpdir:
++        print(f"Working in: {tmpdir}")
++        
++        # Write files
++        with open(os.path.join(tmpdir, 'test_module.py'), 'w') as f:
++            f.write(test_module_content)
++            
++        with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++            f.write(sphinx_config_content)
++            
++        with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++            f.write(rst_content)
++            
++        # Build documentation
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', 
++            '-b', 'html', 
++            '-v',  # verbose
++            tmpdir, 
++            os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, cwd=tmpdir)
++        
++        print("STDOUT:")
++        print(result.stdout)
++        print("STDERR:")
++        print(result.stderr)
++        print(f"Return code: {result.returncode}")
++        
++        # Check if build was successful
++        if result.returncode == 0:
++            print("\n✓ Sphinx build successful!")
++            
++            # Check generated HTML content
++            html_file = os.path.join(tmpdir, '_build', 'test_module.html')
++            if os.path.exists(html_file):
++                with open(html_file, 'r') as f:
++                    html_content = f.read()
++                    
++                print("\n=== Generated HTML Content ===")
++                
++                # Check if classmethod properties are documented
++                checks = [
++                    'class_property',
++                    'reversed_order_property', 
++                    'subclass_class_property'
++                ]
++                
++                for check in checks:
++                    if check in html_content:
++                        print(f"✓ Found {check} in documentation")
++                    else:
++                        print(f"✗ Missing {check} in documentation")
++                        
++                # Check for docstrings
++                docstring_checks = [
++                    'A class property docstring',
++                    'A reversed order property docstring',
++                    'A subclass class property docstring'
++                ]
++                
++                for check in docstring_checks:
++                    if check in html_content:
++                        print(f"✓ Found docstring: {check}")
++                    else:
++                        print(f"✗ Missing docstring: {check}")
++            else:
++                print(f"✗ HTML file not found: {html_file}")
++        else:
++            print("\n✗ Sphinx build failed!")
++
++if __name__ == "__main__":
++    run_sphinx_test()
+diff --git a/tox.ini b/tox.ini
+index a363e187f..3b8bc12d0 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

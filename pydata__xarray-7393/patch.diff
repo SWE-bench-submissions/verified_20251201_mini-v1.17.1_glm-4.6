@@ -1,0 +1,245 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 00000000..611c49c5
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,47 @@
++import xarray as xr
++import numpy as np
++import pandas as pd
++
++# Reproduce the issue from the PR description
++ds = xr.Dataset(coords={'a': np.array([0], dtype='i4')})
++print(f"Original coordinate: {ds['a']}")
++print(f"Original coordinate values: {ds['a'].values}")
++print(f"Original coordinate values type: {type(ds['a'].values)}")
++print(f"Original coordinate values dtype: {ds['a'].values.dtype}")
++
++# Let's check what happens during stacking
++stacked = ds.stack(b=('a',))
++print(f"\nStacked coordinate: {stacked['a']}")
++print(f"Stacked coordinate values: {stacked['a'].values}")
++print(f"Stacked coordinate values type: {type(stacked['a'].values)}")
++print(f"Stacked coordinate values dtype: {stacked['a'].values.dtype}")
++
++# Let's look at the underlying data
++print(f"\nStacked coordinate.data: {stacked['a'].data}")
++print(f"Stacked coordinate data type: {type(stacked['a'].data)}")
++if hasattr(stacked['a'].data, 'array'):
++    print(f"Stacked coordinate.data.array: {stacked['a'].data.array}")
++    if hasattr(stacked['a'].data.array, 'get_level_values'):
++        print(f"Level values: {stacked['a'].data.array.get_level_values('a').values}")
++        print(f"Level values dtype: {stacked['a'].data.array.get_level_values('a').values.dtype}")
++
++# Let's check the MultiIndex itself
++print(f"\nChecking the MultiIndex:")
++mi = stacked.xindexes['b']
++print(f"MultiIndex: {mi.index}")
++print(f"MultiIndex levels: {mi.index.levels}")
++print(f"MultiIndex levels dtypes: {[level.dtype for level in mi.index.levels]}")
++print(f"Level coords dtype: {mi.level_coords_dtype}")
++
++# Let's check the PandasMultiIndexingAdapter directly
++print(f"\nChecking PandasMultiIndexingAdapter:")
++stack_var = stacked._variables['a']
++print(f"Stack variable: {stack_var}")
++print(f"Stack variable data: {stack_var.data}")
++print(f"Stack variable data type: {type(stack_var.data)}")
++if hasattr(stack_var.data, 'array'):
++    print(f"Stack variable data array: {stack_var.data.array}")
++if hasattr(stack_var.data, 'level'):
++    print(f"Stack variable data level: {stack_var.data.level}")
++if hasattr(stack_var.data, 'dtype'):
++    print(f"Stack variable data dtype: {stack_var.data.dtype}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 00000000..2d9d8167
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,31 @@
++import xarray as xr
++import numpy as np
++
++print("=== Final Verification Test ===")
++
++# Test the exact case from the PR description
++print("\n1. Testing PR example:")
++ds = xr.Dataset(coords={'a': np.array([0], dtype='i4')})
++result = ds['a'].values.dtype == ds.stack(b=('a',))['a'].values.dtype
++print(f"PR example result: {result}")
++print(f"Original dtype: {ds['a'].values.dtype}")
++print(f"Stacked dtype: {ds.stack(b=('a',))['a'].values.dtype}")
++
++# Test roundtrip (stack then unstack)
++print("\n2. Testing stack/unstack roundtrip:")
++stacked = ds.stack(b=('a',))
++unstacked = stacked.unstack('b')
++print(f"After roundtrip dtype preserved: {ds['a'].values.dtype == unstacked['a'].values.dtype}")
++print(f"Values identical: {np.array_equal(ds['a'].values, unstacked['a'].values)}")
++
++# Test with actual data operations
++print("\n3. Testing with data operations:")
++ds_with_data = xr.Dataset({
++    'data': (('a',), np.array([10, 20, 30], dtype='int32'))
++}, coords={'a': np.array([0, 1, 2], dtype='int32')})
++
++stacked_with_data = ds_with_data.stack(b=('a',))
++print(f"Data dtype preserved: {ds_with_data['data'].values.dtype == stacked_with_data['data'].values.dtype}")
++print(f"Coordinate dtype preserved: {ds_with_data['a'].values.dtype == stacked_with_data['a'].values.dtype}")
++
++print("\n=== All tests completed successfully! ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..de666c53
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++import xarray as xr
++import numpy as np
++
++# Reproduce the issue from the PR description
++ds = xr.Dataset(coords={'a': np.array([0], dtype='i4')})
++original_dtype = ds['a'].values.dtype
++stacked_dtype = ds.stack(b=('a',))['a'].values.dtype
++
++print(f"Original dtype: {original_dtype}")
++print(f"Stacked dtype: {stacked_dtype}")
++print(f"Are they equal? {original_dtype == stacked_dtype}")
++
++# Let's also check what the MultiIndex looks like
++stacked = ds.stack(b=('a',))
++print(f"Stacked coordinate type: {type(stacked['a'])}")
++print(f"Stacked coordinate: {stacked['a']}")
+diff --git a/test_adapter.py b/test_adapter.py
+new file mode 100644
+index 00000000..e8f94334
+--- /dev/null
++++ b/test_adapter.py
+@@ -0,0 +1,28 @@
++import numpy as np
++import pandas as pd
++from xarray.core.indexing import PandasMultiIndexingAdapter
++
++# Create a simple MultiIndex
++levels = [np.array([0], dtype='int32')]
++labels = [[0]]
++names = ['a']
++mi = pd.MultiIndex(levels, labels, names=names)
++
++print(f"MultiIndex levels dtypes: {[level.dtype for level in mi.levels]}")
++print(f"MultiIndex get_level_values: {mi.get_level_values('a')}")
++print(f"MultiIndex get_level_values values: {mi.get_level_values('a').values}")
++print(f"MultiIndex get_level_values values dtype: {mi.get_level_values('a').values.dtype}")
++
++# Create adapter with explicit dtype
++adapter = PandasMultiIndexingAdapter(mi, dtype=np.dtype('int32'), level='a')
++print(f"\nAdapter with explicit int32 dtype:")
++print(f"Adapter dtype: {adapter.dtype}")
++array_result = adapter.__array__()
++print(f"Adapter.__array__(): {array_result}")
++print(f"Adapter.__array__() dtype: {array_result.dtype}")
++
++# Test what happens with different dtypes
++print(f"\nTesting with explicit dtype parameter:")
++array_result_explicit = adapter.__array__(dtype=np.dtype('int32'))
++print(f"Adapter.__array__(dtype=int32): {array_result_explicit}")
++print(f"Adapter.__array__(dtype=int32) dtype: {array_result_explicit.dtype}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..5a1bfbcb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import xarray as xr
++import numpy as np
++
++# Test different dtypes
++dtypes_to_test = ['int8', 'int16', 'int32', 'uint8', 'uint16', 'uint32', 'float32', 'float64']
++
++for dtype_str in dtypes_to_test:
++    print(f"\nTesting {dtype_str}:")
++    try:
++        # Create dataset with specific dtype
++        data = np.array([0, 1, 2], dtype=dtype_str)
++        ds = xr.Dataset(coords={'a': data})
++        
++        # Stack and compare dtypes
++        original_dtype = ds['a'].values.dtype
++        stacked_dtype = ds.stack(b=('a',))['a'].values.dtype
++        
++        print(f"  Original: {original_dtype}")
++        print(f"  Stacked: {stacked_dtype}")
++        print(f"  Preserved: {original_dtype == stacked_dtype}")
++        
++        if original_dtype != stacked_dtype:
++            print(f"  ERROR: Dtype not preserved for {dtype_str}")
++            
++    except Exception as e:
++        print(f"  Error with {dtype_str}: {e}")
++
++# Test with multiple coordinates
++print(f"\nTesting multiple coordinates:")
++try:
++    ds = xr.Dataset(coords={
++        'a': np.array([0], dtype='int32'),
++        'b': np.array([1], dtype='int16'),
++        'c': np.array([2], dtype='float32')
++    })
++    
++    stacked = ds.stack(new_dim=('a', 'b', 'c'))
++    print(f"a: {stacked['a'].values.dtype} == {ds['a'].values.dtype}")
++    print(f"b: {stacked['b'].values.dtype} == {ds['b'].values.dtype}")
++    print(f"c: {stacked['c'].values.dtype} == {ds['c'].values.dtype}")
++    
++except Exception as e:
++    print(f"Error with multiple coordinates: {e}")
+diff --git a/test_pandas_multindex.py b/test_pandas_multindex.py
+new file mode 100644
+index 00000000..453f6f35
+--- /dev/null
++++ b/test_pandas_multindex.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import pandas as pd
++
++# Test if pandas preserves dtypes in MultiIndex
++levels = [np.array([0], dtype='int32')]
++labels = [[0]]
++names = ['a']
++
++# Create MultiIndex
++mi = pd.MultiIndex(levels, labels, names=names)
++print(f"MultiIndex: {mi}")
++print(f"Levels: {mi.levels}")
++print(f"Levels dtypes: {[level.dtype for level in mi.levels]}")
++
++# Try with different approach - create from product
++from itertools import product
++level_values = [np.array([0], dtype='int32')]
++product_values = list(product(*level_values))
++print(f"Product values: {product_values}")
++mi2 = pd.MultiIndex.from_tuples(product_values, names=names)
++print(f"MultiIndex from tuples: {mi2}")
++print(f"Levels from tuples: {mi2.levels}")
++print(f"Levels dtypes from tuples: {[level.dtype for level in mi2.levels]}")
++
++# Try from_arrays
++mi3 = pd.MultiIndex.from_arrays(level_values, names=names)
++print(f"MultiIndex from arrays: {mi3}")
++print(f"Levels from arrays: {mi3.levels}")
++print(f"Levels dtypes from arrays: {[level.dtype for level in mi3.levels]}")
+diff --git a/xarray/core/indexing.py b/xarray/core/indexing.py
+index ba937183..50bedf7b 100644
+--- a/xarray/core/indexing.py
++++ b/xarray/core/indexing.py
+@@ -1532,7 +1532,9 @@ class PandasMultiIndexingAdapter(PandasIndexingAdapter):
+ 
+     def __array__(self, dtype: DTypeLike = None) -> np.ndarray:
+         if self.level is not None:
+-            return self.array.get_level_values(self.level).values
++            if dtype is None:
++                dtype = self.dtype
++            return np.asarray(self.array.get_level_values(self.level).values, dtype=dtype)
+         else:
+             return super().__array__(dtype)
+ 

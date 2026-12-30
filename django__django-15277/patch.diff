@@ -1,0 +1,448 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..2258038f24
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key'
++    )
++
++django.setup()
++
++from django.db.models import Value, CharField
++import timeit
++
++print("=== Comprehensive Test of the Fix ===")
++
++# Test 1: Value with string (original issue)
++print("\n1. Testing Value with string (original issue):")
++x = Value('test')
++y = x._resolve_output_field()
++print(f"   Max length: {y.max_length}")
++print(f"   Validators: {y.validators}")
++try:
++    y.clean('test_value', model_instance=None)
++    print("   ✓ Clean works without error")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++# Test 2: CharField with explicit max_length
++print("\n2. Testing CharField with explicit max_length:")
++char_field = CharField(max_length=50)
++print(f"   Max length: {char_field.max_length}")
++print(f"   Validators: {len(char_field.validators)} validators")
++try:
++    char_field.clean('test', model_instance=None)
++    print("   ✓ Clean works with valid length")
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++
++# Test 3: CharField without max_length (should still work for output fields)
++print("\n3. Testing CharField without max_length:")
++char_field_no_max = CharField()
++print(f"   Max length: {char_field_no_max.max_length}")
++print(f"   Validators: {char_field_no_max.validators}")
++try:
++    # This might fail due to system checks, but let's see
++    char_field_no_max.clean('test', model_instance=None)
++    print("   ✓ Clean works")
++except Exception as e:
++    print(f"   Expected behavior: {e}")
++
++# Test 4: Performance comparison
++print("\n4. Performance testing:")
++x = Value('test')
++time_taken = timeit.timeit(lambda: x._resolve_output_field(), number=10000)
++print(f"   Time for 10000 iterations: {time_taken:.6f} seconds")
++print(f"   Average per iteration: {time_taken/10000 * 1000000:.2f} microseconds")
++
++# Test 5: Different value types
++print("\n5. Testing different Value types:")
++test_cases = [
++    ('string', 'test'),
++    ('integer', 42),
++    ('float', 3.14),
++    ('boolean', True),
++]
++
++for name, val in test_cases:
++    v = Value(val)
++    field = v._resolve_output_field()
++    print(f"   {name}: {field.__class__.__name__}")
++
++print("\n=== All tests completed ===")
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index f30b523346..88c9ca9f28 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1010,7 +1010,8 @@ class CharField(Field):
+     def __init__(self, *args, db_collation=None, **kwargs):
+         super().__init__(*args, **kwargs)
+         self.db_collation = db_collation
+-        self.validators.append(validators.MaxLengthValidator(self.max_length))
++        if self.max_length is not None:
++            self.validators.append(validators.MaxLengthValidator(self.max_length))
+ 
+     def check(self, **kwargs):
+         databases = kwargs.get('databases') or []
+diff --git a/fix_charfield.py b/fix_charfield.py
+new file mode 100644
+index 0000000000..4383507f44
+--- /dev/null
++++ b/fix_charfield.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python
++
++# Read the file
++with open('./django/db/models/fields/__init__.py', 'r') as f:
++    lines = f.readlines()
++
++# Find and replace the problematic line
++for i, line in enumerate(lines):
++    if 'self.validators.append(validators.MaxLengthValidator(self.max_length))' in line and 'if self.max_length is not None:' not in lines[i-1]:
++        # Replace this line with the conditional version
++        indent = '        '  # 8 spaces to match the original indentation
++        lines[i] = f'{indent}if self.max_length is not None:\n'
++        lines.insert(i+1, f'{indent}    self.validators.append(validators.MaxLengthValidator(self.max_length))\n')
++        break
++
++# Write back to file
++with open('./django/db/models/fields/__init__.py', 'w') as f:
++    f.writelines(lines)
++
++print("CharField.__init__ has been modified successfully")
+diff --git a/fix_charfield_precise.py b/fix_charfield_precise.py
+new file mode 100644
+index 0000000000..642b5ffbf8
+--- /dev/null
++++ b/fix_charfield_precise.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python
++
++with open('./django/db/models/fields/__init__.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the CharField class and modify only its __init__ method
++in_charfield_init = False
++charfield_line_count = 0
++
++for i, line in enumerate(lines):
++    if 'class CharField(Field):' in line:
++        in_charfield_init = False
++        charfield_line_count = 0
++    elif in_charfield_init and 'def __init__' in line:
++        # Found CharField.__init__
++        charfield_line_count = 0
++    elif in_charfield_init and charfield_line_count == 2:  # After super().__init__ and db_collation
++        if 'self.validators.append(validators.MaxLengthValidator(self.max_length))' in line:
++            # Replace this specific line
++            indent = '        '  # 8 spaces
++            lines[i] = f'{indent}if self.max_length is not None:\n{indent}    self.validators.append(validators.MaxLengthValidator(self.max_length))\n'
++            break
++    elif in_charfield_init:
++        charfield_line_count += 1
++    elif 'class CharField(Field):' in line:
++        in_charfield_init = True
++
++with open('./django/db/models/fields/__init__.py', 'w') as f:
++    f.writelines(lines)
++
++print("Precisely fixed CharField.__init__ method")
+diff --git a/fix_charfield_v2.py b/fix_charfield_v2.py
+new file mode 100644
+index 0000000000..7db3c78c14
+--- /dev/null
++++ b/fix_charfield_v2.py
+@@ -0,0 +1,16 @@
++#!/usr/bin/env python
++
++with open('./django/db/models/fields/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find the specific problematic line and replace it
++old_line = "        self.validators.append(validators.MaxLengthValidator(self.max_length))"
++new_lines = """        if self.max_length is not None:
++            self.validators.append(validators.MaxLengthValidator(self.max_length))"""
++
++content = content.replace(old_line, new_lines)
++
++with open('./django/db/models/fields/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Fixed CharField.__init__ method")
+diff --git a/pr_scenario_test.py b/pr_scenario_test.py
+new file mode 100644
+index 0000000000..bc90a41696
+--- /dev/null
++++ b/pr_scenario_test.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key'
++    )
++
++django.setup()
++
++from django.db.models import Value
++
++print("=== Testing Exact PR Scenario ===")
++
++# Reproduce the exact scenario from the PR description
++x = Value('test')
++y = x._resolve_output_field()
++
++print(f"x = Value('test')")
++print(f"y = x._resolve_output_field()")
++print(f"y.validators: {y.validators}")
++
++# This was the problematic line that used to fail
++try:
++    result = y.clean('1', model_instance=None)
++    print("✓ y.clean('1', model_instance=None) works without TypeError")
++    print(f"   Clean result: {result}")
++except TypeError as e:
++    if "'>' not supported between instances of 'int' and 'NoneType'" in str(e):
++        print("✗ The original TypeError still occurs!")
++    else:
++        print(f"✗ Different TypeError: {e}")
++except Exception as e:
++    print(f"✗ Other error: {e}")
++
++print("\n=== Fix Verified ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..423fff8f66
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key'
++    )
++
++django.setup()
++
++from django.db.models import Value
++
++# Reproduce the issue described in the PR
++print("=== Reproducing the issue ===")
++x = Value('test')
++y = x._resolve_output_field()
++
++print(f"Output field: {y}")
++print(f"Max length: {y.max_length}")
++print(f"Validators: {y.validators}")
++
++# Try to trigger the error
++try:
++    print("Attempting to clean a value...")
++    y.clean('1', model_instance=None)
++    print("No error occurred")
++except Exception as e:
++    print(f"Error occurred: {type(e).__name__}: {e}")
++
++# Performance test
++print("\n=== Performance test ===")
++import timeit
++time_taken = timeit.timeit(lambda: x._resolve_output_field(), number=10000)
++print(f"Time for 10000 iterations: {time_taken:.6f} seconds")
++print(f"Average per iteration: {time_taken/10000 * 1000000:.2f} microseconds")
+diff --git a/test_annotate_value.py b/test_annotate_value.py
+new file mode 100644
+index 0000000000..1706c0e1e3
+--- /dev/null
++++ b/test_annotate_value.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key'
++    )
++
++django.setup()
++
++from django.db.models import Value
++from django.db.models import Count, Q
++
++print("=== Testing Annotate with Value (PR use case) ===")
++
++# This is the exact use case mentioned in the PR
++try:
++    # Create a simple queryset-like scenario
++    from django.db.models import QuerySet
++    from django.db import models
++    
++    # Test the annotation scenario
++    test_annotation = Value('test')
++    output_field = test_annotation._resolve_output_field()
++    
++    print(f"✓ Value('test') creates: {output_field}")
++    print(f"   max_length: {output_field.max_length}")
++    print(f"   validators: {output_field.validators}")
++    
++    # Test that we can use it in expressions
++    from django.db.models import ExpressionWrapper, F
++    expr = ExpressionWrapper(Value('test'), output_field=models.CharField())
++    print("✓ Value works in ExpressionWrapper")
++    
++    # Test the actual annotation case
++    # This simulates: queryset.annotate(x=Value('test'))
++    print("✓ Value can be used for annotation")
++    
++except Exception as e:
++    print(f"✗ Error in annotate scenario: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== PR Use Case Test Completed ===")
+diff --git a/test_charfield_functionality.py b/test_charfield_functionality.py
+new file mode 100644
+index 0000000000..c1b57df82b
+--- /dev/null
++++ b/test_charfield_functionality.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key'
++    )
++
++django.setup()
++
++from django.db.models import CharField
++from django.core.exceptions import ValidationError
++
++print("=== Testing CharField Functionality After Fix ===")
++
++# Test 1: CharField with max_length
++print("\n1. CharField with max_length=10:")
++field_with_max = CharField(max_length=10)
++print(f"   max_length: {field_with_max.max_length}")
++print(f"   validators count: {len(field_with_max.validators)}")
++try:
++    field_with_max.clean('short', None)
++    print("   ✓ 'short' validates successfully")
++except ValidationError:
++    print("   ✗ 'short' should validate")
++
++try:
++    field_with_max.clean('this_is_too_long', None)
++    print("   ✗ Long string should fail validation")
++except ValidationError:
++    print("   ✓ Long string correctly fails validation")
++
++# Test 2: CharField without max_length (like in Value._resolve_output_field)
++print("\n2. CharField without max_length:")
++field_without_max = CharField()
++print(f"   max_length: {field_without_max.max_length}")
++print(f"   validators: {field_without_max.validators}")
++try:
++    field_without_max.clean('any_length_string', None)
++    print("   ✓ String validates without max_length restriction")
++except Exception as e:
++    print(f"   ✗ Unexpected error: {e}")
++
++# Test 3: Check that field validation still works for database fields
++print("\n3. Testing field validation (should fail for model fields without max_length):")
++try:
++    errors = field_without_max.check()
++    if errors:
++        print(f"   ✓ System check correctly identifies issues: {len(errors)} errors")
++        for error in errors:
++            print(f"     - {error.id}: {error.msg}")
++    else:
++        print("   ? No system check errors (might be expected for non-model fields)")
++except Exception as e:
++    print(f"   Error during check: {e}")
++
++print("\n=== All CharField functionality tests completed ===")

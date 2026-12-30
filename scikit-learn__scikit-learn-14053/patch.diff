@@ -1,0 +1,162 @@
+diff --git a/check_tree_undefined.py b/check_tree_undefined.py
+new file mode 100644
+index 000000000..63d2cb5a8
+--- /dev/null
++++ b/check_tree_undefined.py
+@@ -0,0 +1,2 @@
++from sklearn.tree import _tree
++print("TREE_UNDEFINED value:", _tree.TREE_UNDEFINED)
+diff --git a/debug_tree.py b/debug_tree.py
+new file mode 100644
+index 000000000..08149de8b
+--- /dev/null
++++ b/debug_tree.py
+@@ -0,0 +1,13 @@
++from sklearn.tree import DecisionTreeClassifier
++from sklearn.datasets import load_iris
++
++X, y = load_iris(return_X_y=True)
++X = X[:, 0].reshape(-1, 1)
++
++tree = DecisionTreeClassifier()
++tree.fit(X, y)
++
++print("Number of features:", tree.n_features_)
++print("Tree feature array:", tree.tree_.feature)
++print("Unique feature indices:", set(tree.tree_.feature))
++print("Tree feature shape:", tree.tree_.feature.shape)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..deaac0eed
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,11 @@
++from sklearn.tree import DecisionTreeClassifier
++from sklearn.tree.export import export_text
++from sklearn.datasets import load_iris
++
++X, y = load_iris(return_X_y=True)
++X = X[:, 0].reshape(-1, 1)
++
++tree = DecisionTreeClassifier()
++tree.fit(X, y)
++tree_text = export_text(tree, feature_names=['sepal_length'])
++print(tree_text)
+diff --git a/sklearn/tree/export.py b/sklearn/tree/export.py
+index 1fe11e596..4e1379210 100644
+--- a/sklearn/tree/export.py
++++ b/sklearn/tree/export.py
+@@ -890,9 +890,9 @@ def export_text(decision_tree, feature_names=None, max_depth=10,
+         value_fmt = "{}{} value: {}\n"
+ 
+     if feature_names:
+-        feature_names_ = [feature_names[i] for i in tree_.feature]
++        feature_names_ = [feature_names[i] if i != _tree.TREE_UNDEFINED else None for i in tree_.feature]
+     else:
+-        feature_names_ = ["feature_{}".format(i) for i in tree_.feature]
++        feature_names_ = ["feature_{}".format(i) if i != _tree.TREE_UNDEFINED else None for i in tree_.feature]
+ 
+     export_text.report = ""
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..984369c6a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,25 @@
++from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
++from sklearn.tree.export import export_text
++from sklearn.datasets import load_iris, make_regression
++
++print("=== Test 1: Single feature without feature_names ===")
++X, y = load_iris(return_X_y=True)
++X = X[:, 0].reshape(-1, 1)
++tree = DecisionTreeClassifier(max_depth=2)
++tree.fit(X, y)
++print(export_text(tree))
++
++print("\n=== Test 2: Multiple features (original case) ===")
++X, y = load_iris(return_X_y=True)
++tree = DecisionTreeClassifier(max_depth=2)
++tree.fit(X, y)
++print(export_text(tree, feature_names=load_iris()['feature_names']))
++
++print("\n=== Test 3: Regression tree with single feature ===")
++X, y = make_regression(n_samples=100, n_features=1, noise=0.1, random_state=42)
++tree = DecisionTreeRegressor(max_depth=2)
++tree.fit(X, y)
++print(export_text(tree, feature_names=['x1']))
++
++print("\n=== Test 4: Regression tree without feature_names ===")
++print(export_text(tree))
+diff --git a/test_single_feature_fix.py b/test_single_feature_fix.py
+new file mode 100644
+index 000000000..fc0e03c2a
+--- /dev/null
++++ b/test_single_feature_fix.py
+@@ -0,0 +1,24 @@
++import pytest
++from sklearn.tree import DecisionTreeClassifier
++from sklearn.tree.export import export_text
++from sklearn.datasets import load_iris
++
++def test_export_text_single_feature():
++    """Test that export_text works with single feature without IndexError."""
++    X, y = load_iris(return_X_y=True)
++    X = X[:, 0].reshape(-1, 1)  # Only use first feature
++    
++    tree = DecisionTreeClassifier(max_depth=2)
++    tree.fit(X, y)
++    
++    # This should not raise IndexError
++    result = export_text(tree, feature_names=['sepal_length'])
++    assert 'sepal_length' in result
++    
++    # Test without feature_names too
++    result_no_names = export_text(tree)
++    assert 'feature_0' in result_no_names
++
++if __name__ == "__main__":
++    test_export_text_single_feature()
++    print("Test passed!")
+diff --git a/test_two_features.py b/test_two_features.py
+new file mode 100644
+index 000000000..9a01190f9
+--- /dev/null
++++ b/test_two_features.py
+@@ -0,0 +1,14 @@
++from sklearn.tree import DecisionTreeClassifier
++from sklearn.tree.export import export_text
++from sklearn.datasets import make_classification
++
++# Create a dataset where only one feature is useful
++X, y = make_classification(n_samples=100, n_features=2, n_informative=1, n_redundant=0, random_state=42)
++tree = DecisionTreeClassifier(max_depth=2)
++tree.fit(X, y)
++
++print("Tree features used:", tree.tree_.feature)
++print("Unique feature indices:", set(tree.tree_.feature))
++print("Export with 2 feature names:")
++result = export_text(tree, feature_names=['feature_0', 'feature_1'])
++print(result)
+diff --git a/test_two_features_fixed.py b/test_two_features_fixed.py
+new file mode 100644
+index 000000000..e1452c10f
+--- /dev/null
++++ b/test_two_features_fixed.py
+@@ -0,0 +1,15 @@
++from sklearn.tree import DecisionTreeClassifier
++from sklearn.tree.export import export_text
++from sklearn.datasets import make_classification
++
++# Create a dataset with 2 features
++X, y = make_classification(n_samples=100, n_features=2, n_informative=1, n_redundant=0, 
++                          n_classes=2, n_clusters_per_class=1, random_state=42)
++tree = DecisionTreeClassifier(max_depth=2)
++tree.fit(X, y)
++
++print("Tree features used:", tree.tree_.feature)
++print("Unique feature indices:", set(tree.tree_.feature))
++print("Export with 2 feature names:")
++result = export_text(tree, feature_names=['feature_0', 'feature_1'])
++print(result)

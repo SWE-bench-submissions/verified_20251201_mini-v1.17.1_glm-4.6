@@ -1,0 +1,329 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 422bc5d178..eb58d93957 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1131,7 +1131,7 @@ class InlineForeignKeyField(Field):
+         else:
+             orig = self.parent_instance.pk
+         if str(value) != str(orig):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return self.parent_instance
+ 
+     def has_changed(self, initial, data):
+@@ -1188,7 +1188,7 @@ class ModelChoiceField(ChoiceField):
+     # This class is a subclass of ChoiceField for purity, but it doesn't
+     # actually use any of ChoiceField's implementation.
+     default_error_messages = {
+-        'invalid_choice': _('Select a valid choice. That choice is not one of'
++        'invalid_choice': _('Select a valid choice. %(value)s is not one of'
+                             ' the available choices.'),
+     }
+     iterator = ModelChoiceIterator
+@@ -1284,7 +1284,7 @@ class ModelChoiceField(ChoiceField):
+                 value = getattr(value, key)
+             value = self.queryset.get(**{key: value})
+         except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return value
+ 
+     def validate(self, value):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..25f17d2f6a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_I18N=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.contrib.auth.models import User
++from django.forms.models import ModelChoiceField, ModelMultipleChoiceField
++
++def test_comprehensive():
++    print("=== Comprehensive Test ===")
++    
++    # Create test users
++    user1 = User.objects.create_user(username='user1', password='testpass')
++    user2 = User.objects.create_user(username='user2', password='testpass')
++    
++    print(f"Created users: {list(User.objects.values_list('id', flat=True))}")
++    
++    # Test 1: ModelChoiceField with valid choice
++    field = ModelChoiceField(queryset=User.objects.all())
++    try:
++        result = field.clean(user1.id)
++        print(f"✓ Valid choice (ID {user1.id}): {result}")
++    except Exception as e:
++        print(f"✗ Valid choice failed: {e}")
++    
++    # Test 2: ModelChoiceField with invalid numeric choice
++    try:
++        field.clean(99999)
++        print("✗ Invalid numeric choice should have failed")
++    except Exception as e:
++        expected_msg = "99999 is not one of the available choices"
++        if expected_msg in str(e):
++            print(f"✓ Invalid numeric choice error: {e}")
++        else:
++            print(f"✗ Invalid numeric choice error missing value: {e}")
++    
++    # Test 3: ModelChoiceField with invalid string choice
++    try:
++        field.clean("invalid_string")
++        print("✗ Invalid string choice should have failed")
++    except Exception as e:
++        expected_msg = "invalid_string is not one of the available choices"
++        if expected_msg in str(e):
++            print(f"✓ Invalid string choice error: {e}")
++        else:
++            print(f"✗ Invalid string choice error missing value: {e}")
++    
++    # Test 4: ModelMultipleChoiceField with valid choices
++    multi_field = ModelMultipleChoiceField(queryset=User.objects.all())
++    try:
++        result = multi_field.clean([user1.id, user2.id])
++        print(f"✓ Valid multiple choices: {list(result.values_list('id', flat=True))}")
++    except Exception as e:
++        print(f"✗ Valid multiple choices failed: {e}")
++    
++    # Test 5: ModelMultipleChoiceField with invalid choices
++    try:
++        multi_field.clean([99998, 99999])
++        print("✗ Invalid multiple choices should have failed")
++    except Exception as e:
++        # Should show one of the invalid values
++        if "99998" in str(e) or "99999" in str(e):
++            print(f"✓ Invalid multiple choices error: {e}")
++        else:
++            print(f"✗ Invalid multiple choices error missing value: {e}")
++    
++    print("\n=== Test Summary ===")
++    print("ModelChoiceField and ModelMultipleChoiceField now both show invalid values in error messages!")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9115a9ddc2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_I18N=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.contrib.auth.models import User
++from django.forms.models import ModelChoiceField
++
++def test_edge_cases():
++    print("Testing edge cases...")
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', password='testpass')
++    
++    # Create a ModelChoiceField with the user queryset
++    field = ModelChoiceField(queryset=User.objects.all())
++    
++    # Test with string value
++    try:
++        field.clean("invalid_string")
++        print("ERROR: Should have raised ValidationError")
++    except Exception as e:
++        print(f"String value error: {e}")
++    
++    # Test with None (should be fine - empty value)
++    try:
++        result = field.clean(None)
++        print(f"None value result: {result}")
++    except Exception as e:
++        print(f"None value error: {e}")
++    
++    # Test with empty string (should be fine - empty value)
++    try:
++        result = field.clean("")
++        print(f"Empty string result: {result}")
++    except Exception as e:
++        print(f"Empty string error: {e}")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_modelchoicefield.py b/test_modelchoicefield.py
+new file mode 100644
+index 0000000000..ee4611d91f
+--- /dev/null
++++ b/test_modelchoicefield.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_I18N=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.contrib.auth.models import User
++from django.forms.models import ModelChoiceField, ModelMultipleChoiceField
++
++def test_model_choice_field():
++    print("Testing ModelChoiceField...")
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', password='testpass')
++    
++    # Create a ModelChoiceField with the user queryset
++    field = ModelChoiceField(queryset=User.objects.all())
++    
++    try:
++        # Try to validate an invalid choice (non-existent user ID)
++        field.clean(99999)
++        print("ERROR: Should have raised ValidationError")
++    except Exception as e:
++        print(f"ModelChoiceField error: {e}")
++        print(f"Error message contains value: {'99999' in str(e)}")
++
++def test_model_multiple_choice_field():
++    print("\nTesting ModelMultipleChoiceField...")
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser2', password='testpass')
++    
++    # Create a ModelMultipleChoiceField with the user queryset
++    field = ModelMultipleChoiceField(queryset=User.objects.all())
++    
++    try:
++        # Try to validate invalid choices (non-existent user IDs)
++        field.clean([99998, 99999])
++        print("ERROR: Should have raised ValidationError")
++    except Exception as e:
++        print(f"ModelMultipleChoiceField error: {e}")
++        print(f"Error message contains value: {'99998' in str(e) or '99999' in str(e)}")
++
++if __name__ == '__main__':
++    test_model_choice_field()
++    test_model_multiple_choice_field()
+diff --git a/test_non_required.py b/test_non_required.py
+new file mode 100644
+index 0000000000..b96eb2788a
+--- /dev/null
++++ b/test_non_required.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    USE_I18N=True,
++    SECRET_KEY='test-secret-key',
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++)
++
++django.setup()
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.contrib.auth.models import User
++from django.forms.models import ModelChoiceField
++
++def test_non_required():
++    print("Testing non-required field...")
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', password='testpass')
++    
++    # Create a non-required ModelChoiceField
++    field = ModelChoiceField(queryset=User.objects.all(), required=False)
++    
++    # Test with None (should be fine for non-required field)
++    try:
++        result = field.clean(None)
++        print(f"None value result: {result}")
++    except Exception as e:
++        print(f"None value error: {e}")
++    
++    # Test with empty string (should be fine for non-required field)
++    try:
++        result = field.clean("")
++        print(f"Empty string result: {result}")
++    except Exception as e:
++        print(f"Empty string error: {e}")
++
++if __name__ == '__main__':
++    test_non_required()

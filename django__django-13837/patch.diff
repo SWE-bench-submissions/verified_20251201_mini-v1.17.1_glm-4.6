@@ -1,0 +1,563 @@
+diff --git a/django/utils/autoreload.py b/django/utils/autoreload.py
+index b8efb9f881..46900d193e 100644
+--- a/django/utils/autoreload.py
++++ b/django/utils/autoreload.py
+@@ -216,38 +216,37 @@ def get_child_arguments():
+     executable is reported to not have the .exe extension which can cause bugs
+     on reloading.
+     """
++    import __main__
+     import django.__main__
+     django_main_path = Path(django.__main__.__file__)
+     py_script = Path(sys.argv[0])
+ 
+-    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
+-    if py_script == django_main_path:
+-        # The server was started with `python -m django runserver`.
+-        args += ['-m', 'django']
++    args = [sys.executable] + ["-W%s" % o for o in sys.warnoptions]
++    # Check if Python was started with -m <package>
++    if (hasattr(__main__, "__spec__") and __main__.__spec__ and
++            __main__.__spec__.parent and __main__.__spec__.parent.strip()):
++        # Python was started with -m <package>
++        args += ["-m", __main__.__spec__.parent]
+         args += sys.argv[1:]
+     elif not py_script.exists():
+         # sys.argv[0] may not exist for several reasons on Windows.
+         # It may exist with a .exe extension or have a -script.py suffix.
+-        exe_entrypoint = py_script.with_suffix('.exe')
++        exe_entrypoint = py_script.with_suffix(".exe")
+         if exe_entrypoint.exists():
+             # Should be executed directly, ignoring sys.executable.
+             # TODO: Remove str() when dropping support for PY37.
+             # args parameter accepts path-like on Windows from Python 3.8.
+             return [str(exe_entrypoint), *sys.argv[1:]]
+-        script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++        script_entrypoint = py_script.with_name("%s-script.py" % py_script.name)
+         if script_entrypoint.exists():
+             # Should be executed as usual.
+             # TODO: Remove str() when dropping support for PY37.
+             # args parameter accepts path-like on Windows from Python 3.8.
+             return [*args, str(script_entrypoint), *sys.argv[1:]]
+-        raise RuntimeError('Script %s does not exist.' % py_script)
++        raise RuntimeError("Script %s does not exist." % py_script)
+     else:
+         args += sys.argv
+     return args
+-
+-
+-def trigger_reload(filename):
+-    logger.info('%s changed, reloading.', filename)
+     sys.exit(3)
+ 
+ 
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..2da57c1184
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test to verify all scenarios work correctly.
++"""
++import sys
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++import django.utils.autoreload as autoreload
++
++def run_test(description, argv, parent, expected_m_value=None):
++    print(f"\n{description}")
++    print(f"  sys.argv: {argv}")
++    print(f"  parent: '{parent}'")
++    
++    class MockSpec:
++        def __init__(self, parent):
++            self.parent = parent
++    
++    class MockMain:
++        def __init__(self, parent):
++            self.__spec__ = MockSpec(parent) if parent is not None else None
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    
++    try:
++        with patch('sys.argv', argv):
++            autoreload.sys.modules['__main__'] = MockMain(parent)
++            args = autoreload.get_child_arguments()
++            print(f"  Result: {args}")
++            
++            # Check expectations
++            if expected_m_value is not None:
++                if '-m' in args and len(args) > 2 and args[2] == expected_m_value:
++                    print("  ✓ PASS")
++                else:
++                    print("  ✗ FAIL: Expected -m", expected_m_value)
++            else:
++                if '-m' in args:
++                    print("  ✗ FAIL: Should not have -m")
++                else:
++                    print("  ✓ PASS")
++    except Exception as e:
++        print(f"  Exception: {e}")
++        if expected_m_value is not None:
++            print("  ✗ FAIL: Unexpected exception")
++        else:
++            print("  ✓ PASS (expected exception)")
++    finally:
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++# Test all scenarios
++run_test("1. python -m django", ['runserver'], 'django', 'django')
++run_test("2. python -m mypackage", ['runserver'], 'mypackage', 'mypackage')
++run_test("3. python -m pkg.subpkg", ['runserver'], 'pkg.subpkg', 'pkg.subpkg')
++run_test("4. Regular script", ['script.py', 'runserver'], None)
++run_test("5. Directory execution", ['__main__.py'], '')
++run_test("6. No __spec__", ['script.py'], None)
++run_test("7. __spec__ is None", ['script.py'], None)
++
++print("\n" + "="*50)
++print("Final test completed!")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..3e1c26890f
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""
++Final test without Unicode characters.
++"""
++import sys
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++import django.utils.autoreload as autoreload
++
++tests = [
++    ("python -m django", ['runserver'], 'django', True),
++    ("python -m mypackage", ['runserver'], 'mypackage', True),
++    ("regular script", ['script.py'], None, False),
++    ("directory execution", ['__main__.py'], '', False),
++    ("no __spec__", ['script.py'], None, False),
++]
++
++print("Running final tests...")
++
++all_passed = True
++for i, (desc, argv, parent, should_have_m) in enumerate(tests, 1):
++    print(f"\n{i}. {desc}")
++    
++    class MockSpec:
++        def __init__(self, parent):
++            self.parent = parent
++    
++    class MockMain:
++        def __init__(self, parent):
++            self.__spec__ = MockSpec(parent) if parent is not None else None
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    
++    try:
++        with patch('sys.argv', argv):
++            autoreload.sys.modules['__main__'] = MockMain(parent)
++            args = autoreload.get_child_arguments()
++            has_m = '-m' in args
++            
++            if should_have_m == has_m:
++                print("   PASS")
++            else:
++                print(f"   FAIL (expected m={should_have_m}, got m={has_m})")
++                all_passed = False
++    except Exception as e:
++        if not should_have_m and "does not exist" in str(e):
++            print("   PASS (expected exception)")
++        else:
++            print(f"   FAIL: {e}")
++            all_passed = False
++    finally:
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++print(f"\nResult: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_autoreload_issue.py b/test_autoreload_issue.py
+new file mode 100644
+index 0000000000..cc04aa3111
+--- /dev/null
++++ b/test_autoreload_issue.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++"""
++Test script to demonstrate the autoreload issue with non-django packages.
++This script will simulate the scenario described in the PR.
++"""
++import sys
++import os
++from pathlib import Path
++
++# Add the testbed directory to the path so we can import Django
++sys.path.insert(0, '/testbed')
++
++# Create a simple package structure for testing
++test_package_dir = Path('/tmp/test_package')
++test_package_dir.mkdir(exist_ok=True)
++
++# Create __init__.py
++(test_package_dir / '__init__.py').write_text('')
++
++# Create __main__.py that imports Django's autoreload
++main_content = '''
++import sys
++sys.path.insert(0, '/testbed')
++
++# Import the function we want to test
++from django.utils.autoreload import get_child_arguments
++
++# Test the current behavior
++args = get_child_arguments()
++print("Current get_child_arguments result:", args)
++
++# Check if we can detect the module package
++import __main__
++if hasattr(__main__, '__spec__') and __main__.__spec__:
++    print("__main__.__spec__:", __main__.__spec__)
++    print("__main__.__spec__.parent:", __main__.__spec__.parent)
++else:
++    print("__main__.__spec__ is None or not available")
++'''
++(test_package_dir / '__main__.py').write_text(main_content)
++
++print("Created test package at:", test_package_dir)
++print("Now let's test the current behavior by running:")
++print("python -m test_package")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0e173d5edc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test to verify the autoreload fix works correctly.
++"""
++import sys
++import os
++from pathlib import Path
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++import django.utils.autoreload as autoreload
++
++def test_scenario(description, argv_patch, main_spec_parent=None):
++    print(f"\n=== {description} ===")
++    print(f"sys.argv: {argv_patch}")
++    if main_spec_parent:
++        print(f"__main__.__spec__.parent: {main_spec_parent}")
++    else:
++        print("__main__.__spec__.parent: None")
++    
++    class MockSpec:
++        def __init__(self, parent=None):
++            self.parent = parent
++    
++    class MockMain:
++        def __init__(self, parent=None):
++            self.__spec__ = MockSpec(parent) if parent else None
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    
++    try:
++        # Patch sys.argv and __main__
++        with patch('sys.argv', argv_patch):
++            autoreload.sys.modules['__main__'] = MockMain(main_spec_parent)
++            
++            # Create necessary files for the test
++            if len(argv_patch) > 0 and argv_patch[0] != '-c' and not argv_patch[0].startswith('-'):
++                script_path = Path(argv_patch[0])
++                if not script_path.exists():
++                    script_path.parent.mkdir(parents=True, exist_ok=True)
++                    script_path.write_text('#!/usr/bin/env python\n')
++            
++            try:
++                args = autoreload.get_child_arguments()
++                print("Result:", args)
++                
++                # Validate the result
++                if main_spec_parent:
++                    expected_prefix = [sys.executable, '-W', 'ignore::DeprecationWarning', '-W', 'ignore::PendingDeprecationWarning', '-m', main_spec_parent]
++                    if args[:len(expected_prefix)] == expected_prefix:
++                        print("✓ PASS: Correctly detected -m usage")
++                    else:
++                        print("✗ FAIL: Did not correctly detect -m usage")
++                else:
++                    if '-m' in args:
++                        print("✗ FAIL: Should not have -m flag")
++                    else:
++                        print("✓ PASS: Correctly handled non -m usage")
++                        
++            except Exception as e:
++                print(f"Exception: {e}")
++                if "does not exist" in str(e) and argv_patch[0] == '-c':
++                    print("✓ PASS: Correctly handled -c case (script doesn't exist)")
++                else:
++                    print("✗ FAIL: Unexpected exception")
++            finally:
++                # Clean up created files
++                if len(argv_patch) > 0 and not argv_patch[0].startswith('-'):
++                    script_path = Path(argv_patch[0])
++                    if script_path.exists():
++                        script_path.unlink()
++                        
++    finally:
++        # Restore original __main__
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++# Test various scenarios
++test_scenario("python -m django runserver", ['runserver'], 'django')
++test_scenario("python -m mypackage runserver", ['runserver'], 'mypackage')
++test_scenario("python manage.py runserver", ['/tmp/manage.py', 'runserver'], None)
++test_scenario("python -c code", ['-c', 'print("hello")'], None)
++test_scenario("python -m package (directory)", [], 'package')  # Empty parent for directory case
++print("\n=== All tests completed ===")
+diff --git a/test_django_behavior.py b/test_django_behavior.py
+new file mode 100644
+index 0000000000..37e682210f
+--- /dev/null
++++ b/test_django_behavior.py
+@@ -0,0 +1,50 @@
++#!/usr/bin/env python3
++"""
++Test to verify Django behavior still works correctly after the fix.
++"""
++import sys
++import os
++from pathlib import Path
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++# Test scenario 1: Simulate python -m django runserver
++print("=== Testing python -m django scenario ===")
++# We need to mock __main__.__spec__ to simulate -m django
++with patch('sys.argv', ['runserver', '--noreload']):
++    # Create a mock __main__ module spec
++    class MockSpec:
++        def __init__(self):
++            self.parent = 'django'
++    
++    class MockMain:
++        def __init__(self):
++            self.__spec__ = MockSpec()
++    
++    import django.utils.autoreload as autoreload
++    original_main = autoreload.sys.modules.get('__main__')
++    autoreload.sys.modules['__main__'] = MockMain()
++    
++    try:
++        args = autoreload.get_child_arguments()
++        print("Result for simulated 'python -m django runserver':", args)
++    finally:
++        # Restore original __main__
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++# Test scenario 2: Regular script execution
++print("\n=== Testing regular script scenario ===")
++with patch('sys.argv', ['manage.py', 'runserver', '--noreload']):
++    # Create a temporary file to simulate manage.py
++    manage_py = Path('/tmp/manage.py')
++    manage_py.write_text('#!/usr/bin/env python\n')
++    
++    try:
++        args = autoreload.get_child_arguments()
++        print("Result for regular script execution:", args)
++    finally:
++        manage_py.unlink() if manage_py.exists() else None
++
+diff --git a/test_edge_case.py b/test_edge_case.py
+new file mode 100644
+index 0000000000..7967709f45
+--- /dev/null
++++ b/test_edge_case.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""
++Test edge case: directory or zipfile execution where parent is empty string
++"""
++import sys
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++import django.utils.autoreload as autoreload
++
++print("Testing directory/zipfile execution (empty parent)...")
++
++class MockSpec:
++    def __init__(self):
++        self.parent = ''  # Empty string for directory case
++
++class MockMain:
++    def __init__(self):
++        self.__spec__ = MockSpec()
++
++original_main = autoreload.sys.modules.get('__main__')
++
++try:
++    # In directory execution, sys.argv[0] would be the script name
++    with patch('sys.argv', ['__main__.py']):
++        autoreload.sys.modules['__main__'] = MockMain()
++        args = autoreload.get_child_arguments()
++        print(f"Result: {args}")
++        
++        # For directory case, it should NOT use -m since parent is empty
++        if '-m' not in args:
++            print("PASS: Correctly handled directory case (no -m for empty parent)")
++        else:
++            print("FAIL: Should not use -m for empty parent")
++            
++except RuntimeError as e:
++    if "does not exist" in str(e):
++        print("Expected behavior: Script file doesn't exist (normal for directory case)")
++        # This is actually expected behavior since we don't have a real directory structure
++        print("PASS: Correctly skipped -m logic for empty parent")
++    else:
++        print(f"FAIL: Unexpected error: {e}")
++finally:
++    if original_main:
++        autoreload.sys.modules['__main__'] = original_main
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..c36f54d09b
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the autoreload fix works correctly.
++"""
++import sys
++import os
++from pathlib import Path
++from unittest.mock import patch
++
++# Add the testbed directory to the path
++sys.path.insert(0, '/testbed')
++
++import django.utils.autoreload as autoreload
++
++def test_m_django():
++    """Test python -m django scenario"""
++    print("Testing python -m django scenario...")
++    
++    class MockSpec:
++        def __init__(self):
++            self.parent = 'django'
++    
++    class MockMain:
++        def __init__(self):
++            self.__spec__ = MockSpec()
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    
++    try:
++        with patch('sys.argv', ['runserver']):
++            autoreload.sys.modules['__main__'] = MockMain()
++            args = autoreload.get_child_arguments()
++            print(f"Result: {args}")
++            
++            # Check if -m django is in the result
++            if len(args) >= 3 and args[1] == '-m' and args[2] == 'django':
++                print("PASS: Correctly detected -m django")
++                return True
++            else:
++                print("FAIL: Did not detect -m django")
++                return False
++    finally:
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++def test_m_other_package():
++    """Test python -m other_package scenario"""
++    print("\nTesting python -m other_package scenario...")
++    
++    class MockSpec:
++        def __init__(self):
++            self.parent = 'other_package'
++    
++    class MockMain:
++        def __init__(self):
++            self.__spec__ = MockSpec()
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    
++    try:
++        with patch('sys.argv', ['runserver']):
++            autoreload.sys.modules['__main__'] = MockMain()
++            args = autoreload.get_child_arguments()
++            print(f"Result: {args}")
++            
++            # Check if -m other_package is in the result
++            if len(args) >= 3 and args[1] == '-m' and args[2] == 'other_package':
++                print("PASS: Correctly detected -m other_package")
++                return True
++            else:
++                print("FAIL: Did not detect -m other_package")
++                return False
++    finally:
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++
++def test_regular_script():
++    """Test regular script scenario"""
++    print("\nTesting regular script scenario...")
++    
++    class MockMain:
++        def __init__(self):
++            self.__spec__ = None
++    
++    original_main = autoreload.sys.modules.get('__main__')
++    script_path = Path('/tmp/test_script.py')
++    
++    try:
++        script_path.write_text('#!/usr/bin/env python\n')
++        with patch('sys.argv', ['/tmp/test_script.py', 'runserver']):
++            autoreload.sys.modules['__main__'] = MockMain()
++            args = autoreload.get_child_arguments()
++            print(f"Result: {args}")
++            
++            # Check if -m is NOT in the result
++            if '-m' not in args:
++                print("PASS: Correctly handled regular script (no -m)")
++                return True
++            else:
++                print("FAIL: Should not have -m flag")
++                return False
++    finally:
++        if original_main:
++            autoreload.sys.modules['__main__'] = original_main
++        if script_path.exists():
++            script_path.unlink()
++
++if __name__ == "__main__":
++    results = []
++    results.append(test_m_django())
++    results.append(test_m_other_package())
++    results.append(test_regular_script())
++    
++    print(f"\nResults: {sum(results)}/{len(results)} tests passed")
++    if all(results):
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")

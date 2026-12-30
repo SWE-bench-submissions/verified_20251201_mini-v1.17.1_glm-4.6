@@ -1,0 +1,471 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..1f789ef606
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,106 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth', 'test_app'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Sum, Avg
++
++# Create test models
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++class Bar(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        # No default ordering
++
++print("=== Comprehensive Test of QuerySet.ordered Property ===\n")
++
++# Test 1: Regular queryset with default ordering
++qs1 = Foo.objects.all()
++print(f"1. Regular queryset with default ordering: {qs1.ordered}")
++assert qs1.ordered == True, "Should be True"
++
++# Test 2: Annotated queryset (GROUP BY)
++qs2 = Foo.objects.annotate(Count("pk"))
++print(f"2. Annotated queryset (GROUP BY): {qs2.ordered}")
++assert qs2.ordered == False, "Should be False"
++
++# Test 3: Annotated + explicit order_by
++qs3 = Foo.objects.annotate(Count("pk")).order_by('name')
++print(f"3. Annotated + explicit order_by: {qs3.ordered}")
++assert qs3.ordered == True, "Should be True"
++
++# Test 4: Multiple annotations
++qs4 = Foo.objects.annotate(Count("pk"), Sum("pk"))
++print(f"4. Multiple annotations: {qs4.ordered}")
++assert qs4.ordered == False, "Should be False"
++
++# Test 5: Model without default ordering
++qs5 = Bar.objects.all()
++print(f"5. Model without default ordering: {qs5.ordered}")
++assert qs5.ordered == False, "Should be False"
++
++# Test 6: Model without default ordering + annotation
++qs6 = Bar.objects.annotate(Count("pk"))
++print(f"6. Model without default ordering + annotation: {qs6.ordered}")
++assert qs6.ordered == False, "Should be False"
++
++# Test 7: Model without default ordering + annotation + order_by
++qs7 = Bar.objects.annotate(Count("pk")).order_by('name')
++print(f"7. Model without default ordering + annotation + order_by: {qs7.ordered}")
++assert qs7.ordered == True, "Should be True"
++
++# Test 8: Values query with annotation
++qs8 = Foo.objects.values('name').annotate(count=Count('pk'))
++print(f"8. Values query with annotation: {qs8.ordered}")
++assert qs8.ordered == False, "Should be False"
++
++# Test 9: Values query with annotation + order_by
++qs9 = Foo.objects.values('name').annotate(count=Count('pk')).order_by('count')
++print(f"9. Values query with annotation + order_by: {qs9.ordered}")
++assert qs9.ordered == True, "Should be True"
++
++# Test 10: Clear ordering on model with default ordering
++qs10 = Foo.objects.all().order_by()
++print(f"10. Clear ordering: {qs10.ordered}")
++assert qs10.ordered == False, "Should be False"
++
++# Test 11: Clear ordering + annotation
++qs11 = Foo.objects.all().order_by().annotate(Count("pk"))
++print(f"11. Clear ordering + annotation: {qs11.ordered}")
++assert qs11.ordered == False, "Should be False"
++
++print("\n=== All tests passed! ===")
++
++# Show some SQL details for debugging
++print(f"\nQuery 2 SQL: {qs2.query}")
++print(f"Query 2 group_by: {qs2.query.group_by}")
++print(f"Query 2 order_by: {qs2.query.order_by}")
++
++print(f"\nQuery 3 SQL: {qs3.query}")
++print(f"Query 3 group_by: {qs3.query.group_by}")
++print(f"Query 3 order_by: {qs3.query.order_by}")
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 85cd8311a7..16a91c00cc 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1224,6 +1224,11 @@ class QuerySet:
+             return True
+         if self.query.extra_order_by or self.query.order_by:
+             return True
++        # When there is a GROUP BY clause, default ordering is typically ignored
++        # by the database, so we should not consider the queryset ordered unless
++        # there is explicit ordering.
++        elif self.query.group_by is not None and self.query.group_by is not False:
++            return False
+         elif self.query.default_ordering and self.query.get_meta().ordering:
+             return True
+         else:
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..fb2bc448e4
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth', 'test_app'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Sum, Avg
++
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++print("=== Final Verification Test ===")
++print("Testing the exact scenario from the PR description...\n")
++
++# Reproduce the exact example from PR description
++qs = Foo.objects.all()
++print("qs = Foo.objects.all()")
++print(f"qs.ordered # => {qs.ordered}")
++print(f"qs.query.default_ordering # => {qs.query.default_ordering}")
++print(f"# SQL => '{qs.query}'")
++print()
++
++qs2 = Foo.objects.annotate(Count("pk")).all()
++print("qs2 = Foo.objects.annotate(Count('pk')).all()")
++print(f"qs2.ordered # => {qs2.ordered}")
++print(f"qs2.query.default_ordering # => {qs2.query.default_ordering}")
++print(f"# SQL => '{qs2.query}'")
++print()
++
++# Verify the fix
++print("=== VERIFICATION ===")
++if qs.ordered == True and qs2.ordered == False:
++    print("SUCCESS: The issue has been fixed!")
++    print("   - Regular queryset with default ordering: ordered = True")
++    print("   - Annotated queryset (GROUP BY): ordered = False")
++else:
++    print("FAILURE: The issue is not fixed")
++    print(f"   - qs.ordered = {qs.ordered} (expected True)")
++    print(f"   - qs2.ordered = {qs2.ordered} (expected False)")
++
++print("\n=== Additional verification ===")
++# Test that explicit ordering still works
++qs3 = Foo.objects.annotate(Count("pk")).order_by('name')
++print(f"qs3.ordered (with explicit order_by): {qs3.ordered} (should be True)")
++
++# Test that empty queryset is ordered
++qs4 = Foo.objects.none()
++print(f"qs4.ordered (empty queryset): {qs4.ordered} (should be True)")
+diff --git a/test_app/__init__.py b/test_app/__init__.py
+new file mode 100644
+index 0000000000..065d89a771
+--- /dev/null
++++ b/test_app/__init__.py
+@@ -0,0 +1 @@
++# Test app
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..4ff652b966
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,75 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Q
++
++# Create a test model with default ordering
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++print("=== Test Cases ===")
++
++# Test 1: Regular queryset (should be ordered)
++qs1 = Foo.objects.all()
++print(f"1. Regular queryset: {qs1.ordered} (expected: True)")
++
++# Test 2: Queryset with GROUP BY (should not be ordered)
++qs2 = Foo.objects.annotate(Count("pk"))
++print(f"2. With GROUP BY: {qs2.ordered} (expected: False)")
++
++# Test 3: Queryset with GROUP BY + explicit order_by (should be ordered)
++qs3 = Foo.objects.annotate(Count("pk")).order_by('name')
++print(f"3. GROUP BY + explicit order_by: {qs3.ordered} (expected: True)")
++
++# Test 4: Queryset with filter and GROUP BY (should not be ordered)
++qs4 = Foo.objects.filter(name__startswith='a').annotate(Count("pk"))
++print(f"4. Filter + GROUP BY: {qs4.ordered} (expected: False)")
++
++# Test 5: Model without default ordering, with GROUP BY (should not be ordered)
++class NoOrderModel(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test_app'
++
++qs5 = NoOrderModel.objects.annotate(Count("pk"))
++print(f"5. No default ordering + GROUP BY: {qs5.ordered} (expected: False)")
++
++# Test 6: Model without default ordering, without GROUP BY (should not be ordered)
++qs6 = NoOrderModel.objects.all()
++print(f"6. No default ordering: {qs6.ordered} (expected: False)")
++
++# Test 7: Model without default ordering, with explicit order_by (should be ordered)
++qs7 = NoOrderModel.objects.all().order_by('name')
++print(f"7. No default ordering + explicit order_by: {qs7.ordered} (expected: True)")
++
++print("\n=== Query Details ===")
++print(f"qs2.group_by: {qs2.query.group_by}")
++print(f"qs2.order_by: {qs2.query.order_by}")
++print(f"qs2.default_ordering: {qs2.query.default_ordering}")
++
++print(f"qs3.group_by: {qs3.query.group_by}")
++print(f"qs3.order_by: {qs3.query.order_by}")
++print(f"qs3.default_ordering: {qs3.query.default_ordering}")
+diff --git a/test_first_last_improvement.py b/test_first_last_improvement.py
+new file mode 100644
+index 0000000000..dbd49cfbba
+--- /dev/null
++++ b/test_first_last_improvement.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth', 'test_app'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++print("=== Testing first() and last() improvement ===\n")
++
++# Test regular queryset
++qs1 = Foo.objects.all()
++print(f"1. Regular queryset first()/last() SQL:")
++print(f"   first() SQL: {qs1.query if hasattr(qs1, '_first_sql') else 'Will use existing ordering'}")
++print(f"   ordered: {qs1.ordered}")
++
++# Test annotated queryset (GROUP BY) - should now add PK ordering
++qs2 = Foo.objects.annotate(Count("pk"))
++print(f"\n2. Annotated queryset first()/last() SQL:")
++print(f"   ordered: {qs2.ordered}")
++print(f"   When first() is called, will add PK ordering: {not qs2.ordered}")
++
++# Check the actual SQL that would be generated
++# Simulate what first() does
++if qs2.ordered:
++    first_qs = qs2
++else:
++    first_qs = qs2.order_by('pk')
++
++print(f"   SQL for first(): {first_qs.query}")
++
++if qs2.ordered:
++    last_qs = qs2.reverse()
++else:
++    last_qs = qs2.order_by('-pk')
++
++print(f"   SQL for last(): {last_qs.query}")
++
++print(f"\n=== Improvement confirmed ===")
++print(f"Annotated querysets will now have predictable ordering in first()/last() methods.")
+diff --git a/test_ordered_property.py b/test_ordered_property.py
+new file mode 100644
+index 0000000000..d0181693b3
+--- /dev/null
++++ b/test_ordered_property.py
+@@ -0,0 +1,48 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Create a test model with default ordering
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++# Test the issue
++qs = Foo.objects.all()
++print("QuerySet 1:")
++print(f"qs.ordered: {qs.ordered}")
++print(f"qs.query.default_ordering: {qs.query.default_ordering}")
++print(f"qs.query.group_by: {qs.query.group_by}")
++print(f"SQL: {qs.query}")
++
++print("\n" + "="*50 + "\n")
++
++qs2 = Foo.objects.annotate(Count("pk"))
++print("QuerySet 2 (with GROUP BY):")
++print(f"qs2.ordered: {qs2.ordered}")
++print(f"qs2.query.default_ordering: {qs2.query.default_ordering}")
++print(f"qs2.query.group_by: {qs2.query.group_by}")
++print(f"SQL: {qs2.query}")
+diff --git a/test_values_queries.py b/test_values_queries.py
+new file mode 100644
+index 0000000000..df5dc94aef
+--- /dev/null
++++ b/test_values_queries.py
+@@ -0,0 +1,52 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=['django.contrib.contenttypes', 'django.contrib.auth', 'test_app'],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++        ordering = ['name']
++
++print("=== Values Query Tests ===\n")
++
++# Test values() without annotation (no GROUP BY)
++qs1 = Foo.objects.values('name')
++print(f"1. Values() without annotation: {qs1.ordered}")
++print(f"   SQL: {qs1.query}")
++
++# Test values_list() without annotation (no GROUP BY)  
++qs2 = Foo.objects.values_list('name', flat=True)
++print(f"2. Values_list() without annotation: {qs2.ordered}")
++print(f"   SQL: {qs2.query}")
++
++# Test values() with annotation (GROUP BY)
++qs3 = Foo.objects.values('name').annotate(count=Count('pk'))
++print(f"3. Values() with annotation: {qs3.ordered}")
++print(f"   SQL: {qs3.query}")
++
++# Test values_list() with annotation (GROUP BY)
++qs4 = Foo.objects.values_list('name').annotate(count=Count('pk'))
++print(f"4. Values_list() with annotation: {qs4.ordered}")
++print(f"   SQL: {qs4.query}")

@@ -1,0 +1,194 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..4231341f7
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,61 @@
++"""
++Final verification test for the GaussianMixture fit_predict/predict consistency fix.
++This reproduces the exact scenario from the PR description.
++"""
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++print("=== Final Verification Test ===")
++
++# Test 1: Original reproduction case
++print("\nTest 1: Original reproduction case")
++numpy.random.seed(42)
++X = numpy.random.randn(1000,5)
++
++print('no n_init')
++gm = GaussianMixture(n_components=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('PASS')
++
++print('n_init=5')
++gm = GaussianMixture(n_components=5, n_init=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('PASS')
++
++# Test 2: Multiple runs to ensure consistency
++print("\nTest 2: Multiple runs")
++for i in range(5):
++    numpy.random.seed(i)
++    X = numpy.random.randn(500, 4)
++    gm = GaussianMixture(n_components=3, n_init=5, random_state=i)
++    c1 = gm.fit_predict(X)
++    c2 = gm.predict(X)
++    assert_array_equal(c1, c2)
++    print(f'  Run {i}: PASS')
++
++# Test 3: Verify the model parameters are correctly set
++print("\nTest 3: Model parameters consistency")
++numpy.random.seed(123)
++X = numpy.random.randn(200, 3)
++
++# Fit and check that the model parameters are the ones that gave best lower bound
++gm = GaussianMixture(n_components=2, n_init=10, random_state=123)
++labels_fit_predict = gm.fit_predict(X)
++final_lower_bound = gm.lower_bound_
++
++# Create a new model with same settings and fit normally
++gm2 = GaussianMixture(n_components=2, n_init=10, random_state=123)
++gm2.fit(X)
++labels_predict = gm2.predict(X)
++
++# They should have the same lower bound and same labels
++assert abs(final_lower_bound - gm2.lower_bound_) < 1e-10
++assert_array_equal(labels_fit_predict, labels_predict)
++print('PASS')
++
++print("\n=== All Tests Passed! Issue is Fixed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..c00c76be9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,16 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++X = numpy.random.randn(1000,5)
++print('no n_init')
++gm = GaussianMixture(n_components=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('n_init=5')
++gm = GaussianMixture(n_components=5, n_init=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('Success!')
+diff --git a/reproduce_issue_deterministic.py b/reproduce_issue_deterministic.py
+new file mode 100644
+index 000000000..606b3e43b
+--- /dev/null
++++ b/reproduce_issue_deterministic.py
+@@ -0,0 +1,25 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++# Set random seed for reproducibility
++numpy.random.seed(42)
++
++X = numpy.random.randn(1000,5)
++print('no n_init')
++gm = GaussianMixture(n_components=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++assert_array_equal(c1,c2)
++print('n_init=5')
++gm = GaussianMixture(n_components=5, n_init=5, random_state=42)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++try:
++    assert_array_equal(c1,c2)
++    print('Success!')
++except AssertionError as e:
++    print('Arrays are not equal!')
++    print('c1:', c1[:20])
++    print('c2:', c2[:20])
++    print('Different elements:', sum(c1 != c2))
+diff --git a/sklearn/mixture/base.py b/sklearn/mixture/base.py
+index bd34333c0..1c5556c7c 100644
+--- a/sklearn/mixture/base.py
++++ b/sklearn/mixture/base.py
+@@ -257,6 +257,13 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+                 best_params = self._get_parameters()
+                 best_n_iter = n_iter
+ 
++        # Always do a final e-step to guarantee that the labels returned by
++        # fit_predict(X) are always consistent with fit(X).predict(X)
++        # for any value of max_iter and tol (and any random_state).
++        self._set_parameters(best_params)
++        self.n_iter_ = best_n_iter
++        self.lower_bound_ = max_lower_bound
++
+         # Always do a final e-step to guarantee that the labels returned by
+         # fit_predict(X) are always consistent with fit(X).predict(X)
+         # for any value of max_iter and tol (and any random_state).
+@@ -269,10 +276,6 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+                           'or check for degenerate data.'
+                           % (init + 1), ConvergenceWarning)
+ 
+-        self._set_parameters(best_params)
+-        self.n_iter_ = best_n_iter
+-        self.lower_bound_ = max_lower_bound
+-
+         return log_resp.argmax(axis=1)
+ 
+     def _e_step(self, X):
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..0ed0391f4
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,39 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++def test_consistency():
++    """Test that fit_predict and predict are consistent for various settings."""
++    numpy.random.seed(42)
++    X = numpy.random.randn(100, 3)
++    
++    # Test different n_init values
++    for n_init in [1, 2, 5, 10]:
++        print(f"Testing n_init={n_init}")
++        gm = GaussianMixture(n_components=3, n_init=n_init, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        assert_array_equal(c1, c2)
++        print(f"  OK n_init={n_init} consistent")
++    
++    # Test different covariance types
++    for cov_type in ['full', 'tied', 'diag', 'spherical']:
++        print(f"Testing covariance_type={cov_type}")
++        gm = GaussianMixture(n_components=3, n_init=5, covariance_type=cov_type, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        assert_array_equal(c1, c2)
++        print(f"  OK covariance_type={cov_type} consistent")
++    
++    # Test different number of components
++    for n_comp in [1, 2, 4]:
++        print(f"Testing n_components={n_comp}")
++        gm = GaussianMixture(n_components=n_comp, n_init=5, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        assert_array_equal(c1, c2)
++        print(f"  OK n_components={n_comp} consistent")
++    
++    print("All tests passed!")
++
++test_consistency()

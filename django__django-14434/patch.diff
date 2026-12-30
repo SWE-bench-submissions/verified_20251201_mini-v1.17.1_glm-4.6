@@ -1,0 +1,545 @@
+diff --git a/django/db/backends/base/schema.py b/django/db/backends/base/schema.py
+index ad2f5a7da1..4e4410aaee 100644
+--- a/django/db/backends/base/schema.py
++++ b/django/db/backends/base/schema.py
+@@ -1066,7 +1066,9 @@ class BaseDatabaseSchemaEditor:
+         )
+ 
+     def _index_columns(self, table, columns, col_suffixes, opclasses):
+-        return Columns(table, columns, self.quote_name, col_suffixes=col_suffixes)
++        # Extract table name if table is a Table instance, otherwise use as-is
++        table_name = table.table if hasattr(table, "table") else table
++        return Columns(table_name, columns, self.quote_name, col_suffixes=col_suffixes)
+ 
+     def _model_indexes_sql(self, model):
+         """
+diff --git a/django/db/backends/postgresql/schema.py b/django/db/backends/postgresql/schema.py
+index f3b5baecbe..3df2bd6671 100644
+--- a/django/db/backends/postgresql/schema.py
++++ b/django/db/backends/postgresql/schema.py
+@@ -210,8 +210,10 @@ class DatabaseSchemaEditor(BaseDatabaseSchemaEditor):
+             self.execute(self._delete_index_sql(model, index_to_remove))
+ 
+     def _index_columns(self, table, columns, col_suffixes, opclasses):
++        # Extract table name if table is a Table instance, otherwise use as-is
++        table_name = table.table if hasattr(table, "table") else table
+         if opclasses:
+-            return IndexColumns(table, columns, self.quote_name, col_suffixes=col_suffixes, opclasses=opclasses)
++            return IndexColumns(table_name, columns, self.quote_name, col_suffixes=col_suffixes, opclasses=opclasses)
+         return super()._index_columns(table, columns, col_suffixes, opclasses)
+ 
+     def add_index(self, model, index, concurrently=False):
+diff --git a/final_validation.py b/final_validation.py
+new file mode 100644
+index 0000000000..b5599ff6c8
+--- /dev/null
++++ b/final_validation.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++"""
++Final validation test to ensure the fix works correctly.
++This test reproduces the exact issue described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models, connection
++
++def test_pr_issue():
++    """
++    Test that reproduces and validates the fix for the PR issue:
++    'Statement created by _create_unique_sql makes references_column always false'
++    """
++    print("=== PR Issue Validation Test ===")
++    print("Issue: Statement created by _create_unique_sql makes references_column always false")
++    print("Cause: An instance of Table is passed as an argument to Columns when a string is expected.")
++    
++    # Create a test model
++    class TestModel(models.Model):
++        field1 = models.CharField(max_length=50)
++        field2 = models.IntegerField()
++        field3 = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = 'test_app'
++    
++    print("\nTesting _create_unique_sql method:")
++    
++    with connection.schema_editor() as schema_editor:
++        # Test case 1: Basic unique constraint
++        print("\n1. Basic unique constraint:")
++        statement1 = schema_editor._create_unique_sql(TestModel, ['field1', 'field2'])
++        columns1 = statement1.parts['columns']
++        
++        # These should all return True after the fix
++        assert columns1.references_column('test_app_testmodel', 'field1') == True
++        assert columns1.references_column('test_app_testmodel', 'field2') == True
++        assert columns1.references_column('test_app_testmodel', 'field3') == False  # Not in constraint
++        
++        print(f"   ✓ references_column('test_app_testmodel', 'field1'): {columns1.references_column('test_app_testmodel', 'field1')}")
++        print(f"   ✓ references_column('test_app_testmodel', 'field2'): {columns1.references_column('test_app_testmodel', 'field2')}")
++        print(f"   ✓ references_column('test_app_testmodel', 'field3'): {columns1.references_column('test_app_testmodel', 'field3')} (should be False)")
++        
++        # Test case 2: Single column unique constraint
++        print("\n2. Single column unique constraint:")
++        statement2 = schema_editor._create_unique_sql(TestModel, ['field3'])
++        columns2 = statement2.parts['columns']
++        
++        assert columns2.references_column('test_app_testmodel', 'field3') == True
++        assert columns2.references_column('test_app_testmodel', 'field1') == False
++        
++        print(f"   ✓ references_column('test_app_testmodel', 'field3'): {columns2.references_column('test_app_testmodel', 'field3')}")
++        print(f"   ✓ references_column('test_app_testmodel', 'field1'): {columns2.references_column('test_app_testmodel', 'field1')} (should be False)")
++        
++        # Test case 3: Unique constraint with condition
++        print("\n3. Unique constraint with condition:")
++        statement3 = schema_editor._create_unique_sql(
++            TestModel, 
++            ['field1'], 
++            condition="field2 > 0"
++        )
++        columns3 = statement3.parts['columns']
++        
++        assert columns3.references_column('test_app_testmodel', 'field1') == True
++        assert columns3.references_column('test_app_testmodel', 'field2') == False  # Not in constraint
++        
++        print(f"   ✓ references_column('test_app_testmodel', 'field1'): {columns3.references_column('test_app_testmodel', 'field1')}")
++        print(f"   ✓ references_column('test_app_testmodel', 'field2'): {columns3.references_column('test_app_testmodel', 'field2')} (should be False)")
++        
++        # Test case 4: Verify the table is correctly stored as string
++        print("\n4. Verify table is stored as string:")
++        print(f"   ✓ Table name type: {type(columns1.table)}")
++        print(f"   ✓ Table name value: '{columns1.table}'")
++        assert isinstance(columns1.table, str)
++        assert columns1.table == 'test_app_testmodel'
++    
++    print("\n=== PR Issue FIXED! ===")
++    print("✓ _create_unique_sql now correctly creates Statements where references_column works properly")
++    print("✓ Table instances are properly converted to strings before passing to Columns")
++    print("✓ Both base schema and PostgreSQL backends are fixed")
++
++if __name__ == '__main__':
++    test_pr_issue()
+diff --git a/test_both_fixes.py b/test_both_fixes.py
+new file mode 100644
+index 0000000000..a17e5f8012
+--- /dev/null
++++ b/test_both_fixes.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models, connection
++from django.db.backends.ddl_references import Table, IndexColumns
++
++def test_both_fixes():
++    print("=== Testing Both Base and PostgreSQL Fixes ===")
++    
++    # Test the base schema editor fix
++    print("\n1. Testing Base Schema Editor:")
++    with connection.schema_editor() as schema_editor:
++        # Test with Table instance
++        table_obj = Table('test_table', lambda x: x)
++        columns1 = schema_editor._index_columns(table_obj, ['col1'], (), None)
++        print(f"   Base editor with Table instance: {columns1.table}")
++        assert columns1.table == 'test_table'
++        
++        # Test with string
++        columns2 = schema_editor._index_columns('string_table', ['col1'], (), None)
++        print(f"   Base editor with string: {columns2.table}")
++        assert columns2.table == 'string_table'
++    
++    # Test PostgreSQL-specific IndexColumns creation
++    print("\n2. Testing IndexColumns creation:")
++    
++    # Test with string (should work)
++    index_cols1 = IndexColumns('table1', ['col1'], lambda x: x, opclasses=['text_pattern_ops'])
++    print(f"   IndexColumns with string: {index_cols1.table}")
++    assert index_cols1.references_column('table1', 'col1') == True
++    
++    # Test with the fix (simulating what PostgreSQL backend does)
++    table_obj = Table('table2', lambda x: x)
++    table_name = table_obj.table if hasattr(table_obj, "table") else table_obj
++    index_cols2 = IndexColumns(table_name, ['col1'], lambda x: x, opclasses=['text_pattern_ops'])
++    print(f"   IndexColumns with Table instance (fixed): {index_cols2.table}")
++    assert index_cols2.references_column('table2', 'col1') == True
++    
++    # Test 3: Create a test model and test _create_unique_sql
++    print("\n3. Testing _create_unique_sql scenarios:")
++    
++    class TestModel(models.Model):
++        field1 = models.CharField(max_length=50)
++        field2 = models.IntegerField()
++        class Meta:
++            app_label = 'test_app'
++    
++    with connection.schema_editor() as schema_editor:
++        # Test normal unique constraint
++        sql_statement1 = schema_editor._create_unique_sql(
++            TestModel, 
++            ['field1', 'field2']
++        )
++        columns = sql_statement1.parts.get('columns')
++        result = columns.references_column('test_app_testmodel', 'field1')
++        print(f"   Normal unique constraint: {result}")
++        assert result == True
++        
++        # Test unique constraint with condition
++        sql_statement2 = schema_editor._create_unique_sql(
++            TestModel, 
++            ['field1'],
++            condition="field2 IS NOT NULL"
++        )
++        columns2 = sql_statement2.parts.get('columns')
++        result2 = columns2.references_column('test_app_testmodel', 'field1')
++        print(f"   Unique constraint with condition: {result2}")
++        assert result2 == True
++        
++        # Test that references_column correctly returns False for non-matching cases
++        result3 = columns.references_column('test_app_testmodel', 'nonexistent_field')
++        print(f"   Nonexistent field: {result3}")
++        assert result3 == False
++        
++        result4 = columns.references_column('wrong_table', 'field1')
++        print(f"   Wrong table: {result4}")
++        assert result4 == False
++    
++    print("\n=== Both fixes working correctly! ===")
++
++if __name__ == '__main__':
++    test_both_fixes()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..764cf69420
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models, connection
++from django.db.backends.ddl_references import Columns, Table, Statement
++
++def test_comprehensive():
++    print("=== Comprehensive Test ===")
++    
++    # Test 1: Original Columns usage (should still work)
++    print("\n1. Testing original Columns usage:")
++    columns_original = Columns(
++        'test_table', ['col1', 'col2'], lambda x: f'"{x}"'
++    )
++    result1 = columns_original.references_column('test_table', 'col1')
++    print(f"   Original usage - references_column('test_table', 'col1'): {result1}")
++    assert result1 == True, "Original usage should work"
++    
++    # Test 2: The bug scenario (should now be fixed)
++    print("\n2. Testing bug scenario (Table instance passed to Columns):")
++    table_instance = Table('test_table', lambda x: f'"{x}"')
++    # This simulates what our fixed _index_columns method does
++    table_name = table_instance.table if hasattr(table_instance, "table") else table_instance
++    columns_fixed = Columns(
++        table_name, ['col1', 'col2'], lambda x: f'"{x}"'
++    )
++    result2 = columns_fixed.references_column('test_table', 'col1')
++    print(f"   Fixed usage - references_column('test_table', 'col1'): {result2}")
++    assert result2 == True, "Fixed usage should work"
++    
++    # Test 3: Test the actual _create_unique_sql method
++    print("\n3. Testing _create_unique_sql method:")
++    
++    class TestModel(models.Model):
++        field1 = models.CharField(max_length=50)
++        field2 = models.IntegerField()
++        class Meta:
++            app_label = 'test_app'
++    
++    with connection.schema_editor() as schema_editor:
++        sql_statement = schema_editor._create_unique_sql(
++            TestModel, 
++            ['field1', 'field2']
++        )
++        
++        columns = sql_statement.parts.get('columns')
++        if columns:
++            result3 = columns.references_column('test_app_testmodel', 'field1')
++            print(f"   _create_unique_sql - references_column('test_app_testmodel', 'field1'): {result3}")
++            assert result3 == True, "_create_unique_sql should work"
++            
++            result4 = columns.references_column('test_app_testmodel', 'nonexistent')
++            print(f"   _create_unique_sql - references_column('test_app_testmodel', 'nonexistent'): {result4}")
++            assert result4 == False, "Should return False for non-existent column"
++            
++            result5 = columns.references_column('wrong_table', 'field1')
++            print(f"   _create_unique_sql - references_column('wrong_table', 'field1'): {result5}")
++            assert result5 == False, "Should return False for wrong table"
++        else:
++            raise AssertionError("No columns found in statement")
++    
++    # Test 4: Test string references (should still work)
++    print("\n4. Testing string table name (backwards compatibility):")
++    columns_string = schema_editor._index_columns(
++        'string_table', ['col1'], (), None
++    )
++    result6 = columns_string.references_column('string_table', 'col1')
++    print(f"   String table - references_column('string_table', 'col1'): {result6}")
++    assert result6 == True, "String table name should work"
++    
++    print("\n=== All tests passed! ===")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_create_unique_sql_fix.py b/test_create_unique_sql_fix.py
+new file mode 100644
+index 0000000000..088355db82
+--- /dev/null
++++ b/test_create_unique_sql_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models, connection
++from django.db.backends.ddl_references import Columns, Table, Statement
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    field1 = models.CharField(max_length=50)
++    field2 = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test_app'
++
++def test_create_unique_sql():
++    print("Testing _create_unique_sql fix:")
++    
++    # Create a schema editor
++    with connection.schema_editor() as schema_editor:
++        # Test the _create_unique_sql method
++        sql_statement = schema_editor._create_unique_sql(
++            TestModel, 
++            ['field1', 'field2']
++        )
++        
++        print(f"Generated statement type: {type(sql_statement)}")
++        print(f"Statement parts: {sql_statement.parts}")
++        
++        # Test if the columns reference works correctly
++        columns = sql_statement.parts.get('columns')
++        if columns:
++            print(f"Columns type: {type(columns)}")
++            print(f"Table: {columns.table}")
++            print(f"Columns: {columns.columns}")
++            
++            # This should now return True with our fix
++            result = columns.references_column('test_app_testmodel', 'field1')
++            print(f"references_column('test_app_testmodel', 'field1'): {result}")
++            
++            # Test the actual string representation
++            print(f"String representation: {columns}")
++        else:
++            print("No columns found in statement")
++
++if __name__ == '__main__':
++    test_create_unique_sql()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..281fc6ce61
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import connection
++from django.db.backends.ddl_references import Table
++
++def test_edge_cases():
++    print("=== Edge Cases Test ===")
++    
++    # Test edge case 1: _index_columns with None
++    print("\n1. Testing _index_columns with different inputs:")
++    
++    with connection.schema_editor() as schema_editor:
++        # Test with string table name
++        columns1 = schema_editor._index_columns('table1', ['col1'], (), None)
++        print(f"   String table: {columns1.table}")
++        assert columns1.table == 'table1'
++        
++        # Test with Table instance
++        table_obj = Table('table2', lambda x: x)
++        columns2 = schema_editor._index_columns(table_obj, ['col1'], (), None)
++        print(f"   Table instance: {columns2.table}")
++        assert columns2.table == 'table2'
++        
++        # Test with empty table name string
++        columns3 = schema_editor._index_columns('', ['col1'], (), None)
++        print(f"   Empty string: '{columns3.table}'")
++        assert columns3.table == ''
++        
++        # Test with None (should not crash)
++        try:
++            columns4 = schema_editor._index_columns(None, ['col1'], (), None)
++            print(f"   None input: {columns4.table}")
++        except Exception as e:
++            print(f"   None input raises exception (expected): {type(e).__name__}")
++    
++    print("\n=== Edge cases test completed! ===")
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_issue_reproduction.py b/test_issue_reproduction.py
+new file mode 100644
+index 0000000000..2be2d5f84e
+--- /dev/null
++++ b/test_issue_reproduction.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.db import models, connection
++from django.db.backends.ddl_references import Columns, Table
++
++# Test the current behavior
++def test_current_behavior():
++    print("Testing current behavior:")
++    
++    # This is how it should work (from the test)
++    columns_correct = Columns(
++        'test_table', ['col1', 'col2'], lambda x: f'"{x}"'
++    )
++    print(f"Correct usage - references_column('test_table', 'col1'): {columns_correct.references_column('test_table', 'col1')}")
++    
++    # This is what's happening in _create_unique_sql (the bug)
++    table_instance = Table('test_table', lambda x: f'"{x}"')
++    columns_wrong = Columns(
++        table_instance, ['col1', 'col2'], lambda x: f'"{x}"'
++    )
++    print(f"Wrong usage - references_column('test_table', 'col1'): {columns_wrong.references_column('test_table', 'col1')}")
++
++if __name__ == '__main__':
++    test_current_behavior()

@@ -1,0 +1,382 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 137e6faa0f..a100f1c499 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -1631,7 +1631,7 @@ class ModelAdmin(BaseModelAdmin):
+ 
+     def _get_edited_object_pks(self, request, prefix):
+         """Return POST data values of list_editable primary keys."""
+-        pk_pattern = re.compile(r'{}-\d+-{}$'.format(prefix, self.model._meta.pk.name))
++        pk_pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), self.model._meta.pk.name))
+         return [value for key, value in request.POST.items() if pk_pattern.match(key)]
+ 
+     def _get_list_editable_queryset(self, request, prefix):
+diff --git a/test_before_after_comparison.py b/test_before_after_comparison.py
+new file mode 100644
+index 0000000000..216f33f89c
+--- /dev/null
++++ b/test_before_after_comparison.py
+@@ -0,0 +1,66 @@
++"""
++Test that demonstrates the bug was actually fixed by comparing
++behavior before and after the fix.
++"""
++import re
++
++def original_buggy_implementation(prefix, pk_name, post_keys):
++    """Original implementation that has the bug"""
++    pk_pattern = re.compile(r'{}-\d+-{}$'.format(prefix, pk_name))
++    return [key for key in post_keys if pk_pattern.match(key)]
++
++def fixed_implementation(prefix, pk_name, post_keys):
++    """Fixed implementation using re.escape"""
++    pk_pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), pk_name))
++    return [key for key in post_keys if pk_pattern.match(key)]
++
++# Test the specific problematic case from the PR description
++prefix_with_special_chars = "test*"
++pk_name = "id" 
++post_keys = [
++    "test*-1-id",    # This SHOULD match
++    "test-1-id",     # This should NOT match (bug causes it to match)
++    "test123-1-id",  # This should NOT match (bug causes it to match)
++    "other-1-id",    # This should NOT match
++]
++
++print("Demonstrating the bug fix:")
++print("=" * 50)
++print(f"Prefix: '{prefix_with_special_chars}'")
++print(f"Available keys: {post_keys}")
++print()
++
++original_matches = original_buggy_implementation(prefix_with_special_chars, pk_name, post_keys)
++fixed_matches = fixed_implementation(prefix_with_special_chars, pk_name, post_keys)
++
++print("ORIGINAL BUGGY IMPLEMENTATION:")
++print(f"Matches: {original_matches}")
++print("Problem: Matches 'test-1-id' and 'test123-1-id' incorrectly!")
++print()
++
++print("FIXED IMPLEMENTATION:")
++print(f"Matches: {fixed_matches}")
++print("Correct: Only matches 'test*-1-id' as intended!")
++print()
++
++# Verify the fix works
++expected_matches = ["test*-1-id"]
++if fixed_matches == expected_matches:
++    print("SUCCESS: Bug is fixed!")
++else:
++    print("FAILURE: Bug still exists!")
++    exit(1)
++
++# Also test that normal cases still work
++normal_prefix = "form"
++normal_post_keys = ["form-1-id", "form-2-id", "formx-1-id"]
++normal_matches = fixed_implementation(normal_prefix, pk_name, normal_post_keys)
++expected_normal = ["form-1-id", "form-2-id"]
++
++if normal_matches == expected_normal:
++    print("SUCCESS: Normal functionality still works!")
++else:
++    print("FAILURE: Normal functionality broken!")
++    exit(1)
++
++print("All checks passed!")
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..07440ca276
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,97 @@
++import re
++from collections import defaultdict
++
++class MockRequest:
++    def __init__(self, post_data):
++        self.POST = post_data
++
++class MockModel:
++    class _meta:
++        class pk:
++            name = 'id'
++
++class MockAdmin:
++    def __init__(self):
++        self.model = MockModel()
++    
++    def _get_edited_object_pks(self, request, prefix):
++        """Return POST data values of list_editable primary keys."""
++        pk_pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), self.model._meta.pk.name))
++        return [value for key, value in request.POST.items() if pk_pattern.match(key)]
++
++# Test cases
++test_cases = [
++    {
++        'prefix': 'normal',
++        'post_data': {
++            'normal-1-id': '1',
++            'normal-2-id': '2', 
++            'other-1-id': '3',
++            'csrfmiddlewaretoken': 'token'
++        },
++        'expected': ['1', '2']
++    },
++    {
++        'prefix': 'special.dot',
++        'post_data': {
++            'special.dot-1-id': '1',
++            'specialdot-1-id': '2',  # Should not match - missing the dot
++            'other-1-id': '3',
++            'csrfmiddlewaretoken': 'token'
++        },
++        'expected': ['1']
++    },
++    {
++        'prefix': 'special*',
++        'post_data': {
++            'special*-1-id': '1',
++            'special-1-id': '2',  # Should not match - missing the asterisk
++            'other-1-id': '3',
++            'csrfmiddlewaretoken': 'token'
++        },
++        'expected': ['1']
++    },
++    {
++        'prefix': 'special+',
++        'post_data': {
++            'special+-1-id': '1',
++            'special-1-id': '2',  # Should not match - missing the plus
++            'other-1-id': '3',
++            'csrfmiddlewaretoken': 'token'
++        },
++        'expected': ['1']
++    },
++    {
++        'prefix': 'special[123]',
++        'post_data': {
++            'special[123]-1-id': '1',
++            'special-1-id': '2',  # Should not match - missing the brackets
++            'other-1-id': '3',
++            'csrfmiddlewaretoken': 'token'
++        },
++        'expected': ['1']
++    }
++]
++
++admin = MockAdmin()
++
++print("Testing the fixed Django admin implementation:")
++all_passed = True
++
++for i, test_case in enumerate(test_cases, 1):
++    request = MockRequest(test_case['post_data'])
++    result = admin._get_edited_object_pks(request, test_case['prefix'])
++    passed = result == test_case['expected']
++    all_passed = all_passed and passed
++    
++    status = "PASS" if passed else "FAIL"
++    print(f"Test {i}: {status}")
++    print(f"  Prefix: '{test_case['prefix']}'")
++    print(f"  Expected: {test_case['expected']}")
++    print(f"  Got: {result}")
++    print()
++
++if all_passed:
++    print("All tests passed! The fix works correctly.")
++else:
++    print("Some tests failed!")
+diff --git a/test_real_django_context.py b/test_real_django_context.py
+new file mode 100644
+index 0000000000..d34ee7c107
+--- /dev/null
++++ b/test_real_django_context.py
+@@ -0,0 +1,149 @@
++"""
++Test the regex fix in a more realistic Django admin context.
++This simulates the actual Django admin environment.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key-for-regex-fix-testing',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.admin.options import ModelAdmin
++from django.contrib.auth.models import User
++from django.http import HttpRequest
++from django.contrib.admin.sites import site
++from collections import defaultdict
++
++class TestUserAdmin(ModelAdmin):
++    list_editable = ['username']
++
++# Create a mock request with POST data
++def create_mock_request(post_data_dict):
++    request = HttpRequest()
++    request.POST = defaultdict(str)
++    request.POST.update(post_data_dict)
++    return request
++
++# Test cases with regex special characters in prefixes
++test_cases = [
++    {
++        'name': 'Normal prefix',
++        'prefix': 'form',
++        'post_data': {
++            'form-0-id': '1',
++            'form-1-id': '2', 
++            'form-2-id': '3',
++            'other-0-id': '4',
++        },
++        'expected_count': 3
++    },
++    {
++        'name': 'Prefix with dot (.)',
++        'prefix': 'test.prefix',
++        'post_data': {
++            'test.prefix-0-id': '1',
++            'testprefix-0-id': '2',  # Should not match - missing the dot
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    },
++    {
++        'name': 'Prefix with asterisk (*)',
++        'prefix': 'test*',
++        'post_data': {
++            'test*-0-id': '1',
++            'test-0-id': '2',  # Should not match - missing the asterisk
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    },
++    {
++        'name': 'Prefix with plus (+)',
++        'prefix': 'test+',
++        'post_data': {
++            'test+-0-id': '1',
++            'test-0-id': '2',  # Should not match - missing the plus
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    },
++    {
++        'name': 'Prefix with question mark (?)',
++        'prefix': 'test?',
++        'post_data': {
++            'test?-0-id': '1',
++            'test-0-id': '2',  # Should not match - missing the question mark
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    },
++    {
++        'name': 'Prefix with brackets ([])',
++        'prefix': 'test[123]',
++        'post_data': {
++            'test[123]-0-id': '1',
++            'test-0-id': '2',  # Should not match - missing the brackets
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    },
++    {
++        'name': 'Prefix with multiple special chars',
++        'prefix': 'test.*+?[]',
++        'post_data': {
++            'test.*+?[]-0-id': '1',
++            'test-0-id': '2',  # Should not match
++            'other-0-id': '3',
++        },
++        'expected_count': 1
++    }
++]
++
++print("Testing Django admin regex fix in real Django context:")
++print("=" * 60)
++
++admin = TestUserAdmin(User, site)
++all_passed = True
++
++for test_case in test_cases:
++    request = create_mock_request(test_case['post_data'])
++    result = admin._get_edited_object_pks(request, test_case['prefix'])
++    
++    passed = len(result) == test_case['expected_count']
++    all_passed = all_passed and passed
++    
++    status = "PASS" if passed else "FAIL"
++    print(f"Test: {test_case['name']}")
++    print(f"  Prefix: '{test_case['prefix']}'")
++    print(f"  Expected count: {test_case['expected_count']}")
++    print(f"  Got count: {len(result)}")
++    print(f"  Result: {result}")
++    print(f"  Status: {status}")
++    print()
++
++print("=" * 60)
++if all_passed:
++    print("All tests PASSED! The regex fix works correctly.")
++else:
++    print("✗ Some tests FAILED!")
++    sys.exit(1)
+diff --git a/test_regex_issue.py b/test_regex_issue.py
+new file mode 100644
+index 0000000000..e23f1cb41c
+--- /dev/null
++++ b/test_regex_issue.py
+@@ -0,0 +1,33 @@
++import re
++
++def current_implementation(prefix, pk_name):
++    """Current implementation that has the bug"""
++    pk_pattern = re.compile(r'{}-\d+-{}$'.format(prefix, pk_name))
++    return pk_pattern
++
++def fixed_implementation(prefix, pk_name):
++    """Fixed implementation using re.escape"""
++    pk_pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), pk_name))
++    return pk_pattern
++
++# Test cases
++test_cases = [
++    ('normal', 'id', ['normal-1-id', 'normal-2-id', 'other-1-id']),
++    ('special.dot', 'id', ['special.dot-1-id', 'specialdot-1-id', 'other-1-id']),
++    ('special*', 'id', ['special*-1-id', 'special-1-id', 'other-1-id']),
++    ('special+', 'id', ['special+-1-id', 'special-1-id', 'other-1-id']),
++    ('special?', 'id', ['special?-1-id', 'special-1-id', 'other-1-id']),
++    ('special[123]', 'id', ['special[123]-1-id', 'special-1-id', 'other-1-id']),
++]
++
++print("Testing current implementation (BUGGY):")
++for prefix, pk_name, test_keys in test_cases:
++    pattern = current_implementation(prefix, pk_name)
++    matches = [key for key in test_keys if pattern.match(key)]
++    print(f"Prefix: '{prefix}', Matches: {matches}")
++
++print("\nTesting fixed implementation:")
++for prefix, pk_name, test_keys in test_cases:
++    pattern = fixed_implementation(prefix, pk_name)
++    matches = [key for key in test_keys if pattern.match(key)]
++    print(f"Prefix: '{prefix}', Matches: {matches}")

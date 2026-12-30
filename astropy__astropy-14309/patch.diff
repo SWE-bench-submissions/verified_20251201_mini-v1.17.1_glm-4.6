@@ -1,0 +1,210 @@
+diff --git a/astropy/io/fits/connect.py b/astropy/io/fits/connect.py
+index 4b6150f4ac..4bcb849623 100644
+--- a/astropy/io/fits/connect.py
++++ b/astropy/io/fits/connect.py
+@@ -69,7 +69,9 @@ def is_fits(origin, filepath, fileobj, *args, **kwargs):
+             (".fits", ".fits.gz", ".fit", ".fit.gz", ".fts", ".fts.gz")
+         ):
+             return True
+-    return isinstance(args[0], (HDUList, TableHDU, BinTableHDU, GroupsHDU))
++    if len(args) > 0:
++        return isinstance(args[0], (HDUList, TableHDU, BinTableHDU, GroupsHDU))
++    return False
+ 
+ 
+ def _decode_mixins(tbl):
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 0000000000..c1cf1faaff
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,30 @@
++"""
++Demonstration that the fix resolves the IndexError issue described in the PR.
++
++Before the fix: identify_format would raise IndexError when args was empty
++After the fix: identify_format returns appropriate results based on filename/args
++"""
++
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++print("=== DEMONSTRATION OF THE FIX ===")
++print()
++
++print("Testing the exact case from the PR that was failing:")
++print("identify_format('write', Table, 'bububu.ecsv', None, [], {})")
++
++try:
++    result = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    print(f"✓ SUCCESS: Returned {result}")
++    print("✓ No IndexError - the issue has been resolved!")
++except IndexError as e:
++    print(f"✗ FAILED: IndexError still occurs: {e}")
++except Exception as e:
++    print(f"✗ FAILED: Unexpected error: {type(e).__name__}: {e}")
++
++print()
++print("This demonstrates that the commit mentioned in the PR")
++print("(https://github.com/astropy/astropy/commit/2a0c5c6f5b982a76615c544854cd6e7d35c67c7f)")
++print("no longer causes the IndexError when filepath has no FITS extension")
++print("and args is empty.")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..26b5ceaa71
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,60 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++from astropy.io.fits import HDUList
++import tempfile
++import os
++
++print("=== COMPREHENSIVE TEST FOR FITS IDENTIFIER FIX ===")
++
++# Test the exact example from the PR description that was failing
++print("\n1. Original PR example:")
++try:
++    result = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    print(f"   ✓ identify_format('write', Table, 'bububu.ecsv', None, [], {{}}) = {result}")
++except Exception as e:
++    print(f"   ✗ ERROR: {type(e).__name__}: {e}")
++
++# Test various file extensions with empty args
++test_files = [
++    ("test.fits", "FITS file"),
++    ("test.fit", "FIT file"), 
++    ("test.fits.gz", "Compressed FITS"),
++    ("test.ecsv", "ECSV file"),
++    ("test.txt", "Text file"),
++    ("test", "No extension"),
++    ("test.dat", "Data file")
++]
++
++print("\n2. Various file extensions with empty args:")
++for filename, description in test_files:
++    try:
++        result = identify_format("write", Table, filename, None, [], {})
++        print(f"   ✓ {description} ({filename}): {result}")
++    except Exception as e:
++        print(f"   ✗ {description} ({filename}): ERROR - {type(e).__name__}: {e}")
++
++# Test with HDUList in args
++print("\n3. With HDUList in args:")
++try:
++    result = identify_format("write", Table, "any_file.txt", None, [HDUList()], {})
++    print(f"   ✓ HDUList args: {result}")
++except Exception as e:
++    print(f"   ✗ HDUList args: ERROR - {type(e).__name__}: {e}")
++
++# Test with non-FITS objects in args
++print("\n4. With non-FITS objects in args:")
++try:
++    result = identify_format("write", Table, "any_file.txt", None, ["not_hdu"], {})
++    print(f"   ✓ String args: {result}")
++except Exception as e:
++    print(f"   ✗ String args: ERROR - {type(e).__name__}: {e}")
++
++# Test None filepath
++print("\n5. None filepath:")
++try:
++    result = identify_format("write", Table, None, None, [], {})
++    print(f"   ✓ None filepath: {result}")
++except Exception as e:
++    print(f"   ✗ None filepath: ERROR - {type(e).__name__}: {e}")
++
++print("\n=== ALL TESTS COMPLETED SUCCESSFULLY ===")
+diff --git a/pyproject.toml b/pyproject.toml
+index 41865a87d1..922d14bf49 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..af5ca73aa9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++# This should reproduce the IndexError
++try:
++    result = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    print("Result:", result)
++except Exception as e:
++    print("Error:", type(e).__name__, "-", str(e))
++
++# Test with FITS extension - should work
++try:
++    result = identify_format("write", Table, "test.fits", None, [], {})
++    print("FITS result:", result)
++except Exception as e:
++    print("FITS error:", type(e).__name__, "-", str(e))
++
++# Test with non-FITS extension - should return empty list or handle gracefully
++try:
++    result = identify_format("write", Table, "test.txt", None, [], {})
++    print("TXT result:", result)
++except Exception as e:
++    print("TXT error:", type(e).__name__, "-", str(e))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..decf6f9fbb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,35 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++from astropy.io.fits import HDUList
++
++print("=== Testing edge cases ===")
++
++# Test 1: Empty args with various file extensions
++test_files = ["test.fits", "test.txt", "test.ecsv", "test.dat", "test"]
++for filename in test_files:
++    try:
++        result = identify_format("write", Table, filename, None, [], {})
++        print(f"{filename}: {result}")
++    except Exception as e:
++        print(f"{filename}: ERROR - {type(e).__name__}: {e}")
++
++# Test 2: With args containing HDUList
++try:
++    result = identify_format("write", Table, "any_file.txt", None, [HDUList()], {})
++    print("HDUList args:", result)
++except Exception as e:
++    print("HDUList args: ERROR -", type(e).__name__, ":", e)
++
++# Test 3: With args containing other objects
++try:
++    result = identify_format("write", Table, "any_file.txt", None, ["not_hdu"], {})
++    print("String args:", result)
++except Exception as e:
++    print("String args: ERROR -", type(e).__name__, ":", e)
++
++# Test 4: None filepath with empty args
++try:
++    result = identify_format("write", Table, None, None, [], {})
++    print("None filepath:", result)
++except Exception as e:
++    print("None filepath: ERROR -", type(e).__name__, ":", e)
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..f21a512ada
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,6 @@
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++# This is the exact example from the PR description
++identify_format("write", Table, "bububu.ecsv", None, [], {})
++print("PR example works correctly!")

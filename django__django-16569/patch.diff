@@ -1,0 +1,153 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index 235aaf844c..02d040ee03 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -490,7 +490,7 @@ class BaseFormSet(RenderableFormMixin):
+                     required=False,
+                     widget=self.get_ordering_widget(),
+                 )
+-        if self.can_delete and (self.can_delete_extra or index < initial_form_count):
++        if self.can_delete and (self.can_delete_extra or (index is not None and index < initial_form_count)):
+             form.fields[DELETION_FIELD_NAME] = BooleanField(
+                 label=_("Delete"),
+                 required=False,
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..931e2c1b56
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++import os
++import django
++from django import forms
++
++class MyForm(forms.Form):
++    my_field = forms.CharField()
++
++if __name__ == "__main__":
++    settings_file = os.path.splitext(os.path.basename(__file__))[0]
++    django.conf.settings.configure(
++        DEBUG=True,
++        MIDDLEWARE_CLASSES=[],
++        ROOT_URLCONF=settings_file,
++    )
++    django.setup()
++    
++    MyFormSet = forms.formset_factory(
++        form=MyForm,
++        can_delete=True,
++        can_delete_extra=False,
++    )
++    my_formset = MyFormSet(
++        initial=None,
++    )
++    print("Attempting to access empty_form...")
++    try:
++        print(my_formset.empty_form)
++        print("SUCCESS: No error occurred")
++    except Exception as e:
++        print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d8e2782ed0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++import os
++import django
++from django import forms
++
++class MyForm(forms.Form):
++    my_field = forms.CharField()
++
++def test_formset(can_delete, can_delete_extra, description):
++    print(f"\nTesting: {description}")
++    print(f"can_delete={can_delete}, can_delete_extra={can_delete_extra}")
++    
++    MyFormSet = forms.formset_factory(
++        form=MyForm,
++        can_delete=can_delete,
++        can_delete_extra=can_delete_extra,
++    )
++    my_formset = MyFormSet(initial=None)
++    
++    try:
++        # Test accessing empty_form (which calls add_fields with index=None)
++        empty_form = my_formset.empty_form
++        print("✓ empty_form access successful")
++        
++        # Test accessing forms with actual indices
++        my_formset = MyFormSet(initial=[{'my_field': 'test1'}, {'my_field': 'test2'}])
++        for i, form in enumerate(my_formset.forms):
++            print(f"✓ Form {i} access successful")
++            
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++
++if __name__ == "__main__":
++    settings_file = os.path.splitext(os.path.basename(__file__))[0]
++    django.conf.settings.configure(
++        DEBUG=True,
++        MIDDLEWARE_CLASSES=[],
++        ROOT_URLCONF=settings_file,
++    )
++    django.setup()
++    
++    # Test all combinations
++    test_formset(True, True, "can_delete=True, can_delete_extra=True")
++    test_formset(True, False, "can_delete=True, can_delete_extra=False (problematic case)")
++    test_formset(False, True, "can_delete=False, can_delete_extra=True")
++    test_formset(False, False, "can_delete=False, can_delete_extra=False")
++    
++    print("\n=== All tests completed ===")
+diff --git a/test_large_formset.py b/test_large_formset.py
+new file mode 100644
+index 0000000000..10a37b8372
+--- /dev/null
++++ b/test_large_formset.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++import os
++import django
++from django import forms
++
++class MyForm(forms.Form):
++    my_field = forms.CharField()
++
++if __name__ == "__main__":
++    settings_file = os.path.splitext(os.path.basename(__file__))[0]
++    django.conf.settings.configure(
++        DEBUG=True,
++        MIDDLEWARE_CLASSES=[],
++        ROOT_URLCONF=settings_file,
++    )
++    django.setup()
++    
++    print("Testing with larger formset...")
++    
++    MyFormSet = forms.formset_factory(
++        form=MyForm,
++        can_delete=True,
++        can_delete_extra=False,  # This was the problematic combination
++        extra=3,
++    )
++    
++    # Test with multiple initial forms
++    initial_data = [{'my_field': f'test{i}'} for i in range(5)]
++    my_formset = MyFormSet(initial=initial_data)
++    
++    try:
++        print(f"Testing empty_form...")
++        empty_form = my_formset.empty_form
++        print("✓ empty_form access successful")
++        
++        print(f"Testing {len(my_formset.forms)} forms...")
++        for i, form in enumerate(my_formset.forms):
++            print(f"✓ Form {i} access successful")
++            
++    except Exception as e:
++        print(f"✗ ERROR: {type(e).__name__}: {e}")
++        
++    print("Large formset test completed.")

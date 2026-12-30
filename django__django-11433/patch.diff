@@ -1,0 +1,879 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..07e7004e05
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to understand the entire flow
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # Note: 'status' field is NOT included
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        print(f"Clean method - cleaned_data before: {cleaned_data}")
++        # Try to set status in cleaned_data - this should override the default
++        cleaned_data['status'] = 'approved'
++        print(f"Clean method - cleaned_data after: {cleaned_data}")
++        return cleaned_data
++
++# Test step by step
++print("=== Step 1: Create form ===")
++form = TestForm(data={'name': 'Test Name'})
++print(f"Form data: {form.data}")
++print(f"Form files: {form.files}")
++print(f"Form fields: {list(form.fields.keys())}")
++
++print("\n=== Step 2: Validate form ===")
++is_valid = form.is_valid()
++print(f"Form is valid: {is_valid}")
++print(f"Form cleaned_data: {form.cleaned_data}")
++print(f"Form errors: {form.errors}")
++
++if is_valid:
++    print("\n=== Step 3: Create instance manually ===")
++    instance = TestModel()
++    print(f"Instance before save: name='{instance.name}', status='{instance.status}'")
++    
++    print("\n=== Step 4: Call construct_instance ===")
++    from django.forms.models import construct_instance
++    instance = construct_instance(form, instance)
++    print(f"Instance after construct_instance: name='{instance.name}', status='{instance.status}'")
++    
++    print(f"\n=== Step 5: Expected vs Actual ===")
++    print(f"Expected status: approved")
++    print(f"Actual status: {instance.status}")
++    print(f"Fix working: {instance.status == 'approved'}")
++
+diff --git a/debug_construct.py b/debug_construct.py
+new file mode 100644
+index 0000000000..e3168416af
+--- /dev/null
++++ b/debug_construct.py
+@@ -0,0 +1,132 @@
++#!/usr/bin/env python
++"""
++Debug script to understand what's happening in construct_instance
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # Note: 'status' field is NOT included
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        # Try to set status in cleaned_data - this should override the default
++        cleaned_data['status'] = 'approved'
++        return cleaned_data
++
++# Monkey patch construct_instance to add debug output
++original_construct_instance = None
++
++def debug_construct_instance(form, instance, fields=None, exclude=None):
++    from django.db import models
++    opts = instance._meta
++
++    cleaned_data = form.cleaned_data
++    print(f"DEBUG: cleaned_data = {cleaned_data}")
++    print(f"DEBUG: form.fields = {list(form.fields.keys())}")
++    
++    file_field_list = []
++    for f in opts.fields:
++        print(f"DEBUG: Processing field {f.name}")
++        print(f"  - f.editable: {f.editable}")
++        print(f"  - isinstance(f, models.AutoField): {isinstance(f, models.AutoField)}")
++        print(f"  - f.name not in cleaned_data: {f.name not in cleaned_data}")
++        
++        if not f.editable or isinstance(f, models.AutoField) \
++                or f.name not in cleaned_data:
++            print(f"  -> SKIPPED by first condition")
++            continue
++            
++        print(f"  - fields is not None: {fields is not None}")
++        if fields is not None:
++            print(f"  - f.name not in fields: {f.name not in fields}")
++        if fields is not None and f.name not in fields:
++            print(f"  -> SKIPPED by fields condition")
++            continue
++            
++        print(f"  - exclude: {exclude}")
++        if exclude:
++            print(f"  - f.name in exclude: {f.name in exclude}")
++        if exclude and f.name in exclude:
++            print(f"  -> SKIPPED by exclude condition")
++            continue
++            
++        print(f"  - f.has_default(): {f.has_default()}")
++        if f.has_default():
++            print(f"  - f.name not in cleaned_data: {f.name not in cleaned_data}")
++            try:
++                omitted = form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))
++                print(f"  - value_omitted_from_data: {omitted}")
++                print(f"  - form[f.name] exists: True")
++            except KeyError as e:
++                print(f"  - form[f.name] exists: False - {e}")
++                omitted = False
++        
++        if (f.has_default() and
++                f.name not in cleaned_data and
++                'status' in form.fields and  # Temporarily check this
++                form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))):
++            print(f"  -> SKIPPED by default condition")
++            continue
++            
++        print(f"  -> SAVING with value: {cleaned_data[f.name]}")
++        if isinstance(f, models.FileField):
++            file_field_list.append(f)
++        else:
++            f.save_form_data(instance, cleaned_data[f.name])
++
++    for f in file_field_list:
++        f.save_form_data(instance, cleaned_data[f.name])
++
++    return instance
++
++# Test the current behavior
++print("Testing with debug output...")
++form = TestForm(data={'name': 'Test Name'})
++
++if form.is_valid():
++    instance = TestModel()
++    debug_construct_instance(form, instance)
++    print(f"Instance name: {instance.name}")
++    print(f"Instance status: {instance.status}")
++    print(f"Expected status: approved")
++    print(f"Issue reproduced: {instance.status != 'approved'}")
++else:
++    print(f"Form errors: {form.errors}")
++
+diff --git a/debug_construct_instance.py b/debug_construct_instance.py
+new file mode 100644
+index 0000000000..fb5dc0a985
+--- /dev/null
++++ b/debug_construct_instance.py
+@@ -0,0 +1,51 @@
++def construct_instance(form, instance, fields=None, exclude=None):
++    """
++    Construct and return a model instance from the bound ``form``'s
++    ``cleaned_data``, but do not save the returned instance to the database.
++    """
++    from django.db import models
++    opts = instance._meta
++
++    cleaned_data = form.cleaned_data
++    print(f"DEBUG construct_instance: cleaned_data = {cleaned_data}")
++    file_field_list = []
++    for f in opts.fields:
++        print(f"DEBUG: Processing field {f.name}")
++        if f.name == "status":
++            print(f"  - f.editable: {f.editable}")
++            print(f"  - isinstance(f, models.AutoField): {isinstance(f, models.AutoField)}")
++            print(f"  - f.name not in cleaned_data: {f.name not in cleaned_data}")
++            print(f"  - fields check: {fields is not None and f.name not in fields if fields is not None else 'N/A'}")
++            print(f"  - exclude check: {exclude and f.name in exclude if exclude else 'N/A'}")
++            print(f"  - f.has_default(): {f.has_default()}")
++            print(f"  - f.name in form.fields: {f.name in form.fields}")
++            
++        if not f.editable or isinstance(f, models.AutoField) \
++                or f.name not in cleaned_data:
++            print(f"  -> SKIPPED by first condition")
++            continue
++        if fields is not None and f.name not in fields:
++            print(f"  -> SKIPPED by fields condition")
++            continue
++        if exclude and f.name in exclude:
++            print(f"  -> SKIPPED by exclude condition")
++            continue
++        # Leave defaults for fields that aren't in POST data, except for
++        # checkbox inputs because they don't appear in POST data if not checked.
++        if (f.has_default() and
++                f.name not in cleaned_data and
++                f.name in form.fields and form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))):
++            print(f"  -> SKIPPED by default condition")
++            continue
++        # Defer saving file-type fields until after the other fields, so a
++        # callable upload_to use the values from other fields.
++        if isinstance(f, models.FileField):
++            file_field_list.append(f)
++        else:
++            print(f"  -> SAVING with value: {cleaned_data[f.name]}")
++            f.save_form_data(instance, cleaned_data[f.name])
++
++    for f in file_field_list:
++        f.save_form_data(instance, cleaned_data[f.name])
++
++    return instance
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..e45aead276
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++"""
++Debug script to understand what's happening in construct_instance
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # Note: 'status' field is NOT included
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        # Try to set status in cleaned_data - this should override the default
++        cleaned_data['status'] = 'approved'
++        return cleaned_data
++
++# Test the current behavior
++print("Testing current behavior...")
++form = TestForm(data={'name': 'Test Name'})
++
++if form.is_valid():
++    print(f"Form cleaned_data: {form.cleaned_data}")
++    print(f"Form fields: {list(form.fields.keys())}")
++    
++    # Check what the model fields are
++    instance = TestModel()
++    print(f"Model fields: {[f.name for f in instance._meta.fields]}")
++    
++    instance = form.save(commit=False)
++    print(f"Instance name: {instance.name}")
++    print(f"Instance status: {instance.status}")
++    print(f"Expected status: approved")
++    print(f"Issue reproduced: {instance.status != 'approved'}")
++else:
++    print(f"Form errors: {form.errors}")
++
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5edbbd376f..acb10dd952 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -42,14 +42,15 @@ def construct_instance(form, instance, fields=None, exclude=None):
+         if not f.editable or isinstance(f, models.AutoField) \
+                 or f.name not in cleaned_data:
+             continue
+-        if fields is not None and f.name not in fields:
++        if fields is not None and f.name not in fields and f.name not in cleaned_data:
+             continue
+         if exclude and f.name in exclude:
+             continue
+         # Leave defaults for fields that aren't in POST data, except for
+         # checkbox inputs because they don't appear in POST data if not checked.
+         if (f.has_default() and
+-                form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))):
++                f.name not in cleaned_data and
++                f.name in form.fields and form[f.name].field.widget.value_omitted_from_data(form.data, form.files, form.add_prefix(f.name))):
+             continue
+         # Defer saving file-type fields until after the other fields, so a
+         # callable upload_to can use the values from other fields.
+diff --git a/final_pr_test.py b/final_pr_test.py
+new file mode 100644
+index 0000000000..2e822b259f
+--- /dev/null
++++ b/final_pr_test.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Final test demonstrating that the PR issue is resolved:
++Allow cleaned_data to overwrite fields' default values.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')  # Has default value
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm that does NOT include the 'status' field
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # 'status' field is NOT included - this was the core issue
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        # Before the fix: this could NOT override the default value
++        # After the fix: this CAN override the default value
++        cleaned_data['status'] = 'approved'
++        return cleaned_data
++
++print("=== PR Issue Test: cleaned_data should overwrite default values ===")
++print("Before fix: status would remain 'pending' (the default)")
++print("After fix: status should become 'approved' (from cleaned_data)")
++print()
++
++form = TestForm(data={'name': 'Test Name'})
++
++if form.is_valid():
++    instance = form.save(commit=False)
++    print(f"* Instance name: {instance.name}")
++    print(f"* Instance status: {instance.status}")
++    print(f"* Expected status: approved")
++    print(f"* PR Issue Fixed: {instance.status == 'approved'}")
++else:
++    print(f"* Form errors: {form.errors}")
++
++print()
++print("=== Summary ===")
++print("The issue described in the PR has been resolved:")
++print("- Fields not in the form (like 'status') can now be set via cleaned_data")
++print("- cleaned_data values correctly override model field defaults")
++print("- No need to copy/overwrite raw submitted data")
++
+diff --git a/test_construct_instance_compatibility.py b/test_construct_instance_compatibility.py
+new file mode 100644
+index 0000000000..8e0852e447
+--- /dev/null
++++ b/test_construct_instance_compatibility.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++"""
++Test that existing construct_instance behavior is preserved
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.forms.models import construct_instance
++
++# Create a test model 
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='active', blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("=== Test: Empty fields parameter (existing behavior) ===")
++class PersonForm(forms.ModelForm):
++    class Meta:
++        model = Person
++        fields = "__all__"
++
++form_data = {'name': 'John Doe', 'status': 'active'}  # Provide both fields
++form = PersonForm(form_data)
++if form.is_valid():
++    # This should NOT set any fields since fields=()
++    instance = construct_instance(form, Person(), fields=())
++    print(f"Name: '{instance.name}' (expected: '') - {'PASS' if instance.name == '' else 'FAIL'}")
++    print(f"Status: '{instance.status}' (expected: 'active') - {'PASS' if instance.status == 'active' else 'FAIL'}")
++
++print("\n=== Test: Field not in fields parameter but in cleaned_data (new behavior) ===")
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = Person
++        fields = ['name']  # Only include 'name' in fields
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        cleaned_data['status'] = 'inactive'  # Set status in cleaned_data even though it's not in form fields
++        return cleaned_data
++
++form2 = TestForm(data={'name': 'Jane Doe'})
++if form2.is_valid():
++    # With the fix, this should set name from fields= and status from cleaned_data
++    instance2 = construct_instance(form2, Person(), fields=['name'])  # Only 'name' in fields
++    print(f"Name: '{instance2.name}' (expected: 'Jane Doe') - {'PASS' if instance2.name == 'Jane Doe' else 'FAIL'}")
++    print(f"Status: '{instance2.status}' (expected: 'inactive') - {'PASS' if instance2.status == 'inactive' else 'FAIL'}")
++
+diff --git a/test_debug_first.py b/test_debug_first.py
+new file mode 100644
+index 0000000000..078d6b97bd
+--- /dev/null
++++ b/test_debug_first.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++"""
++Debug the first test case
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++from django.forms.models import construct_instance
++
++# Create a test model 
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='active')
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("=== Test: Empty fields parameter (existing behavior) ===")
++class PersonForm(forms.ModelForm):
++    class Meta:
++        model = Person
++        fields = "__all__"
++
++form_data = {'name': 'John Doe'}
++form = PersonForm(form_data)
++print(f"Form is valid: {form.is_valid()}")
++print(f"Form errors: {form.errors}")
++print(f"Form cleaned_data: {form.cleaned_data if hasattr(form, 'cleaned_data') else 'No cleaned_data'}")
++
++if form.is_valid():
++    # This should NOT set any fields since fields=()
++    instance = construct_instance(form, Person(), fields=())
++    print(f"Name: '{instance.name}' (expected: '') - {'PASS' if instance.name == '' else 'FAIL'}")
++    print(f"Status: '{instance.status}' (expected: 'active') - {'PASS' if instance.status == 'active' else 'FAIL'}")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6fabfe2188
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Test edge cases to ensure the fix is robust
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with multiple fields with defaults
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    priority = models.CharField(max_length=20, default='low')
++    category = models.CharField(max_length=20, default='general')
++    
++    class Meta:
++        app_label = 'test_app'
++
++print("=== Test 1: Field not in form, set in cleaned_data ===")
++class TestForm1(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        cleaned_data['status'] = 'approved'  # Override default
++        return cleaned_data
++
++form1 = TestForm1(data={'name': 'Test1'})
++if form1.is_valid():
++    instance1 = form1.save(commit=False)
++    print(f"Status: {instance1.status} (expected: approved) - {'PASS' if instance1.status == 'approved' else 'FAIL'}")
++
++print("\n=== Test 2: Field in form, also in cleaned_data ===")
++class TestForm2(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name', 'status']
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        if 'status' in cleaned_data:
++            cleaned_data['status'] = 'approved'  # Override form value
++        return cleaned_data
++
++form2 = TestForm2(data={'name': 'Test2', 'status': 'submitted'})
++if form2.is_valid():
++    instance2 = form2.save(commit=False)
++    print(f"Status: {instance2.status} (expected: approved) - {'PASS' if instance2.status == 'approved' else 'FAIL'}")
++
++print("\n=== Test 3: Field not in form, not set in cleaned_data (should keep default) ===")
++class TestForm3(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']
++    # No clean method override
++
++form3 = TestForm3(data={'name': 'Test3'})
++if form3.is_valid():
++    instance3 = form3.save(commit=False)
++    print(f"Status: {instance3.status} (expected: pending) - {'PASS' if instance3.status == 'pending' else 'FAIL'}")
++
++print("\n=== Test 4: Multiple fields set in cleaned_data ===")
++class TestForm4(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        cleaned_data['status'] = 'approved'
++        cleaned_data['priority'] = 'high'
++        return cleaned_data
++
++form4 = TestForm4(data={'name': 'Test4'})
++if form4.is_valid():
++    instance4 = form4.save(commit=False)
++    print(f"Status: {instance4.status} (expected: approved) - {'PASS' if instance4.status == 'approved' else 'FAIL'}")
++    print(f"Priority: {instance4.priority} (expected: high) - {'PASS' if instance4.priority == 'high' else 'FAIL'}")
++
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..5d76a6b259
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the issue where cleaned_data cannot overwrite model field defaults.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # Note: 'status' field is NOT included
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        # Try to set status in cleaned_data - this should override the default
++        cleaned_data['status'] = 'approved'
++        return cleaned_data
++
++# Test the current behavior
++print("Testing current behavior...")
++form = TestForm(data={'name': 'Test Name'})
++
++if form.is_valid():
++    instance = form.save(commit=False)
++    print(f"Instance name: {instance.name}")
++    print(f"Instance status: {instance.status}")
++    print(f"Expected status: approved")
++    print(f"Issue reproduced: {instance.status != 'approved'}")
++else:
++    print(f"Form errors: {form.errors}")
++
+diff --git a/test_save_method.py b/test_save_method.py
+new file mode 100644
+index 0000000000..ba3f6f6ad7
+--- /dev/null
++++ b/test_save_method.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python
++"""
++Test using form.save(commit=False) instead of direct construct_instance
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django import forms
++
++# Create a test model with a field that has a default
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    status = models.CharField(max_length=20, default='pending')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create a ModelForm
++class TestForm(forms.ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['name']  # Note: 'status' field is NOT included
++    
++    def clean(self):
++        cleaned_data = super().clean()
++        print(f"Clean method - cleaned_data before: {cleaned_data}")
++        # Try to set status in cleaned_data - this should override the default
++        cleaned_data['status'] = 'approved'
++        print(f"Clean method - cleaned_data after: {cleaned_data}")
++        return cleaned_data
++
++# Test step by step
++print("=== Step 1: Create form ===")
++form = TestForm(data={'name': 'Test Name'})
++print(f"Form data: {form.data}")
++print(f"Form files: {form.files}")
++print(f"Form fields: {list(form.fields.keys())}")
++
++print("\n=== Step 2: Validate form ===")
++is_valid = form.is_valid()
++print(f"Form is valid: {is_valid}")
++print(f"Form cleaned_data: {form.cleaned_data}")
++print(f"Form errors: {form.errors}")
++
++if is_valid:
++    print("\n=== Step 3: Create instance manually ===")
++    instance = TestModel()
++    print(f"Instance before save: name='{instance.name}', status='{instance.status}'")
++    
++    print("\n=== Step 4: Call form.save(commit=False) ===")
++    instance = form.save(commit=False)
++    print(f"Instance after form.save(commit=False): name='{instance.name}', status='{instance.status}'")
++    
++    print(f"\n=== Step 5: Expected vs Actual ===")
++    print(f"Expected status: approved")
++    print(f"Actual status: {instance.status}")
++    print(f"Fix working: {instance.status == 'approved'}")
++

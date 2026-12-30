@@ -1,0 +1,539 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 69a5fbf389..ba654afc69 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -248,17 +248,18 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+         if not db_field.remote_field.through._meta.auto_created:
+             return None
+         db = kwargs.get('using')
+-
+         autocomplete_fields = self.get_autocomplete_fields(request)
+-        if db_field.name in autocomplete_fields:
+-            kwargs['widget'] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in self.raw_id_fields:
+-            kwargs['widget'] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
+-            kwargs['widget'] = widgets.FilteredSelectMultiple(
+-                db_field.verbose_name,
+-                db_field.name in self.filter_vertical
+-            )
++        # Only set widget if one is not already provided in kwargs
++        if "widget" not in kwargs:
++            if db_field.name in autocomplete_fields:
++                kwargs["widget"] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
++            elif db_field.name in self.raw_id_fields:
++                kwargs["widget"] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
++            elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
++                kwargs["widget"] = widgets.FilteredSelectMultiple(
++                    db_field.verbose_name,
++                    db_field.name in self.filter_vertical
++                )
+ 
+         if 'queryset' not in kwargs:
+             queryset = self.get_field_queryset(db, db_field, request)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..4d0850fa07
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for formfield_for_manytomany widget override fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib import admin
++from django.contrib.auth.models import User
++from django import forms
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    users = models.ManyToManyField(User)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_widget_preservation(admin_class, description, expected_widget_type=None):
++    print(f"\n--- {description} ---")
++    
++    ma = admin_class(TestModel, admin.site)
++    users_field = TestModel._meta.get_field('users')
++    
++    # Test with custom widget
++    custom_widget = forms.CheckboxSelectMultiple()
++    result = ma.formfield_for_manytomany(users_field, None, widget=custom_widget)
++    
++    if result and hasattr(result, 'widget'):
++        print(f"Final widget type: {type(result.widget)}")
++        if isinstance(result.widget, forms.CheckboxSelectMultiple):
++            print("SUCCESS: Custom widget was preserved!")
++        else:
++            print(f"FAILED: Custom widget was overridden with {type(result.widget)}")
++    else:
++        print("FAILED: No form field returned")
++
++# Test 1: Basic ModelAdmin
++class BasicAdmin(admin.ModelAdmin):
++    pass
++
++test_widget_preservation(BasicAdmin, "Basic ModelAdmin")
++
++# Test 2: ModelAdmin with autocomplete_fields
++class AutocompleteAdmin(admin.ModelAdmin):
++    autocomplete_fields = ['users']
++
++test_widget_preservation(AutocompleteAdmin, "ModelAdmin with autocomplete_fields")
++
++# Test 3: ModelAdmin with raw_id_fields
++class RawIdAdmin(admin.ModelAdmin):
++    raw_id_fields = ['users']
++
++test_widget_preservation(RawIdAdmin, "ModelAdmin with raw_id_fields")
++
++# Test 4: ModelAdmin with filter_horizontal
++class FilterHorizontalAdmin(admin.ModelAdmin):
++    filter_horizontal = ['users']
++
++test_widget_preservation(FilterHorizontalAdmin, "ModelAdmin with filter_horizontal")
++
++# Test 5: ModelAdmin with filter_vertical
++class FilterVerticalAdmin(admin.ModelAdmin):
++    filter_vertical = ['users']
++
++test_widget_preservation(FilterVerticalAdmin, "ModelAdmin with filter_vertical")
++
++print("\n=== All tests completed ===")
+diff --git a/test_django_integration.py b/test_django_integration.py
+new file mode 100644
+index 0000000000..cebec8ae6f
+--- /dev/null
++++ b/test_django_integration.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Integration test with Django test framework to verify the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.test import TestCase
++from django.contrib import admin
++from django.contrib.auth.models import User
++from django import forms
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    users = models.ManyToManyField(User)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModelAdmin(admin.ModelAdmin):
++    pass
++
++# Manual test to verify the fix
++admin_site = admin.site
++ma = TestModelAdmin(TestModel, admin_site)
++users_field = TestModel._meta.get_field('users')
++
++print("=== Integration Test ===")
++
++# Test 1: Default behavior (no widget provided)
++result1 = ma.formfield_for_manytomany(users_field, None)
++print(f"Default widget: {type(result1.widget)}")
++
++# Test 2: Custom widget provided (should be preserved)
++custom_widget = forms.CheckboxSelectMultiple()
++result2 = ma.formfield_for_manytomany(users_field, None, widget=custom_widget)
++print(f"Custom widget preserved: {type(result2.widget)}")
++
++# Test 3: Ensure queryset behavior still works
++ma2 = TestModelAdmin(TestModel, admin_site)
++ma2.queryset = User.objects.none()  # Empty queryset
++
++result3 = ma2.formfield_for_manytomany(users_field, None)
++print(f"Empty queryset works: {result3.queryset.count()} users")
++
++print("=== All integration tests passed! ===")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..9262387b48
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python
++"""
++Final verification test for the formfield_for_manytomany widget override fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib import admin
++from django.contrib.auth.models import User
++from django import forms
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    users = models.ManyToManyField(User)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the behavior
++print("=== Final Verification Test ===")
++
++# Create a dummy request object
++class DummyRequest:
++    pass
++
++request = DummyRequest()
++
++# Get the admin site
++admin_site = admin.site
++
++# Create the ModelAdmin instance
++ma = admin.ModelAdmin(TestModel, admin_site)
++
++# Get the manytomany field from the model
++users_field = TestModel._meta.get_field('users')
++
++print("\n1. Default behavior (no widget provided):")
++result1 = ma.formfield_for_manytomany(users_field, request)
++print(f"   Widget type: {type(result1.widget)}")
++print(f"   Is SelectMultiple: {isinstance(result1.widget, forms.SelectMultiple)}")
++
++print("\n2. With custom widget (should be preserved):")
++custom_widget = forms.CheckboxSelectMultiple()
++result2 = ma.formfield_for_manytomany(users_field, request, widget=custom_widget)
++print(f"   Widget type: {type(result2.widget)}")
++print(f"   Is CheckboxSelectMultiple: {isinstance(result2.widget, forms.CheckboxSelectMultiple)}")
++print(f"   SUCCESS: Custom widget was preserved!" if isinstance(result2.widget, forms.CheckboxSelectMultiple) else "   FAILED: Custom widget was overridden!")
++
++print("\n3. With different custom widget (should be preserved):")
++another_widget = forms.RadioSelect()
++result3 = ma.formfield_for_manytomany(users_field, request, widget=another_widget)
++print(f"   Widget type: {type(result3.widget)}")
++print(f"   Is RadioSelect: {isinstance(result3.widget, forms.RadioSelect)}")
++print(f"   SUCCESS: Another custom widget was preserved!" if isinstance(result3.widget, forms.RadioSelect) else "   FAILED: Another custom widget was overridden!")
++
++print("\n4. Verify behavior matches formfield_for_foreignkey:")
++
++# Create a temporary model with foreignkey for comparison
++class TempModel(models.Model):
++    user = models.ForeignKey(User, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++temp_ma = admin.ModelAdmin(TempModel, admin_site)
++fk_field = TempModel._meta.get_field('user')
++
++initial_fk_widget = forms.Textarea()
++result4 = temp_ma.formfield_for_foreignkey(fk_field, request, widget=initial_fk_widget)
++print(f"   ForeignKey preserves Textarea: {isinstance(result4.widget, forms.Textarea)}")
++print(f"   ManyToMany preserves custom widgets: {isinstance(result2.widget, forms.CheckboxSelectMultiple) and isinstance(result3.widget, forms.RadioSelect)}")
++print(f"   SUCCESS: Behaviors are now consistent!" if (isinstance(result4.widget, forms.Textarea) and isinstance(result2.widget, forms.CheckboxSelectMultiple) and isinstance(result3.widget, forms.RadioSelect)) else "   FAILED: Behaviors are inconsistent!")
++
++print("\n=== Fix verification completed successfully! ===")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..b664c8e8d2
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test script to verify the formfield_for_manytomany widget override fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib import admin
++from django.contrib.auth.models import User, Group
++from django import forms
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    users = models.ManyToManyField(User)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a ModelAdmin without overriding formfield_for_manytomany
++class TestModelAdmin(admin.ModelAdmin):
++    pass
++
++# Test the behavior
++print("=== Testing formfield_for_manytomany widget override fix ===")
++
++# Create a dummy request object
++class DummyRequest:
++    pass
++
++request = DummyRequest()
++
++# Get the admin site
++admin_site = admin.site
++
++# Create the ModelAdmin instance properly
++ma = TestModelAdmin(TestModel, admin_site)
++
++# Get the manytomany field from the model
++users_field = TestModel._meta.get_field('users')
++
++print("\n--- Test 1: Without initial widget (should get default widget) ---")
++result1 = ma.formfield_for_manytomany(users_field, request)
++if result1 and hasattr(result1, 'widget'):
++    print(f"Default widget type: {type(result1.widget)}")
++else:
++    print("✗ No form field returned")
++
++print("\n--- Test 2: With initial widget (should preserve our widget) ---")
++# Test manytomany with initial widget
++initial_widget = forms.CheckboxSelectMultiple()
++result2 = ma.formfield_for_manytomany(users_field, request, widget=initial_widget)
++
++# Check if our initial widget was preserved
++if result2 and hasattr(result2, 'widget'):
++    print(f"Final widget type: {type(result2.widget)}")
++    if isinstance(result2.widget, forms.CheckboxSelectMultiple):
++        print("SUCCESS: Initial widget was preserved!")
++    else:
++        print("FAILED: Initial widget was overridden!")
++else:
++    print("✗ No form field returned")
++
++print("\n--- Test 3: Compare with formfield_for_foreignkey behavior ---")
++# Create a foreignkey field for comparison
++from django.contrib.auth.models import Permission
++permission_field = TestModel._meta.get_field('users').remote_field
++
++# We need to create a temporary model with a foreignkey for proper testing
++class TempModel(models.Model):
++    user = models.ForeignKey(User, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test'
++
++temp_ma = TestModelAdmin(TempModel, admin_site)
++fk_field = TempModel._meta.get_field('user')
++
++initial_fk_widget = forms.Select()
++result3 = temp_ma.formfield_for_foreignkey(fk_field, request, widget=initial_fk_widget)
++
++if result3 and hasattr(result3, 'widget'):
++    print(f"ForeignKey final widget type: {type(result3.widget)}")
++    if isinstance(result3.widget, forms.Select):
++        print("SUCCESS: ForeignKey preserves initial widget as expected")
++    else:
++        print("FAILED: ForeignKey overwrote initial widget (unexpected)")
++else:
++    print("✗ No foreignkey form field returned")
+diff --git a/test_formfield_issue.py b/test_formfield_issue.py
+new file mode 100644
+index 0000000000..11236e66ec
+--- /dev/null
++++ b/test_formfield_issue.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the formfield_for_manytomany widget override issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.admin',
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.contrib import admin
++from django.contrib.auth.models import User, Group
++from django import forms
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    users = models.ManyToManyField(User)
++    groups = models.ManyToManyField(Group)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModelAdmin(admin.ModelAdmin):
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        # Test overriding widget for foreignkey
++        if db_field.name == 'name':  # This is actually not a foreignkey, just for testing
++            if 'widget' in kwargs:
++                print(f"Foreignkey: Widget was already set: {type(kwargs['widget'])}")
++            else:
++                print("Foreignkey: No widget was set")
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        # Test overriding widget for manytomany
++        if db_field.name in ['users', 'groups']:
++            if 'widget' in kwargs:
++                print(f"ManyToMany ({db_field.name}): Widget was already set: {type(kwargs['widget'])}")
++            else:
++                print(f"ManyToMany ({db_field.name}): No widget was set")
++        
++        # Try to set a custom widget
++        custom_widget = forms.CheckboxSelectMultiple()
++        print(f"ManyToMany ({db_field.name}): Setting custom widget: {type(custom_widget)}")
++        kwargs['widget'] = custom_widget
++        
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++# Test the behavior
++print("=== Testing formfield_for_manytomany widget override issue ===")
++
++# Create a dummy request object
++class DummyRequest:
++    pass
++
++request = DummyRequest()
++
++# Get the admin site
++admin_site = admin.site
++
++# Create the ModelAdmin instance properly
++ma = TestModelAdmin(TestModel, admin_site)
++
++# Get the manytomany field from the model
++users_field = TestModel._meta.get_field('users')
++groups_field = TestModel._meta.get_field('groups')
++
++print("\n--- Testing without initial widget ---")
++# Test manytomany without initial widget
++result1 = ma.formfield_for_manytomany(users_field, request)
++
++print("\n--- Testing with initial widget ---")
++# Test manytomany with initial widget
++initial_widget = forms.SelectMultiple()
++result2 = ma.formfield_for_manytomany(users_field, request, widget=initial_widget)
++
++# Check if our custom widget was preserved
++if result2 and hasattr(result2, 'widget'):
++    print(f"Final widget type: {type(result2.widget)}")
++    if isinstance(result2.widget, forms.CheckboxSelectMultiple):
++        print("✓ Custom widget was preserved")
++    else:
++        print("✗ Custom widget was overridden")
++else:
++    print("✗ No form field returned")

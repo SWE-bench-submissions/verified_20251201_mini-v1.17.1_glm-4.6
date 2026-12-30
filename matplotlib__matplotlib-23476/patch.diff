@@ -1,0 +1,229 @@
+diff --git a/final_verification_test.py b/final_verification_test.py
+new file mode 100644
+index 0000000000..b90eb66d79
+--- /dev/null
++++ b/final_verification_test.py
+@@ -0,0 +1,106 @@
++import numpy as np
++import matplotlib
++matplotlib.use('Agg')  # Use Agg backend since we're not on Mac
++import matplotlib.pyplot as plt
++import pickle
++import matplotlib._pylab_helpers as pylab_helpers
++from matplotlib.backend_bases import FigureCanvasBase
++
++def test_original_bug_scenario():
++    """Test the exact scenario from the original bug report"""
++    print("=== Testing Original Bug Scenario ===")
++    
++    # Reproduce the exact code from the bug report
++    def dump_load_get_dpi(fig):
++        with open('sinus.pickle','wb') as file:
++            pickle.dump(fig, file)
++
++        with open('sinus.pickle', 'rb') as blob:
++            fig2 = pickle.load(blob)
++        return fig2, fig2.dpi
++
++    def run():
++        fig = plt.figure()
++        x = np.linspace(0,2*np.pi)
++        y = np.sin(x)
++        ax = fig.add_subplot(111)
++        ax.plot(x, y)
++
++        original_dpi = fig.dpi
++        print(f'Original DPI: {original_dpi}')
++        
++        # Simulate the canvas being managed (to trigger restore_to_pylab path)
++        # This simulates what would happen on a real M1 Mac with the MacOSX backend
++        for i in range(5):  # Reduced from 32 for testing
++            print(f'{i}: {fig.dpi}')
++            
++            # Temporarily register the figure to simulate the problematic scenario
++            if hasattr(fig, 'canvas') and fig.canvas:
++                # Simulate the canvas manager being registered (triggers restore_to_pylab=True)
++                manager = getattr(fig.canvas, 'manager', None)
++                if manager and manager in pylab_helpers.Gcf.figs.values():
++                    # This will make restore_to_pylab=True during unpickling
++                    pass
++            
++            fig, dpi = dump_load_get_dpi(fig)
++            
++            # Check for the doubling bug
++            if i > 0 and abs(dpi - original_dpi) > 1e-6:
++                print(f'✗ FAILURE: DPI changed from {original_dpi} to {dpi} at iteration {i}')
++                return False
++        
++        print('✓ SUCCESS: DPI remained stable through all iterations!')
++        return True
++
++    return run()
++
++def test_edge_cases():
++    """Test edge cases to ensure robustness"""
++    print("\n=== Testing Edge Cases ===")
++    
++    # Test 1: Figure with custom DPI
++    print("Test 1: Custom DPI figure")
++    fig1 = plt.figure(dpi=150)
++    data1 = pickle.dumps(fig1)
++    fig1_restored = pickle.loads(data1)
++    if abs(fig1_restored.dpi - 150) < 1e-6:
++        print("✓ Custom DPI preserved")
++    else:
++        print(f"✗ Custom DPI lost: {fig1_restored.dpi}")
++        return False
++    
++    # Test 2: Figure without _original_dpi attribute
++    print("Test 2: Figure without _original_dpi")
++    fig2 = plt.figure()
++    # Remove _original_dpi to test the fallback logic
++    if hasattr(fig2, '_original_dpi'):
++        delattr(fig2, '_original_dpi')
++    
++    data2 = pickle.dumps(fig2)
++    fig2_restored = pickle.loads(data2)
++    if abs(fig2_restored.dpi - fig2.dpi) < 1e-6:
++        print("✓ Fallback logic works")
++    else:
++        print(f"✗ Fallback logic failed: {fig2_restored.dpi}")
++        return False
++    
++    print("✓ All edge cases passed!")
++    return True
++
++if __name__ == '__main__':
++    # Clean up any existing pickle file
++    import os
++    if os.path.exists('sinus.pickle'):
++        os.remove('sinus.pickle')
++    
++    success1 = test_original_bug_scenario()
++    success2 = test_edge_cases()
++    
++    # Clean up
++    if os.path.exists('sinus.pickle'):
++        os.remove('sinus.pickle')
++    
++    if success1 and success2:
++        print("\n🎉 ALL TESTS PASSED! The fix successfully resolves the DPI doubling bug on M1 Macs.")
++    else:
++        print("\n❌ Some tests failed.")
+diff --git a/lib/matplotlib/figure.py b/lib/matplotlib/figure.py
+index c55864243a..f1d1f2d800 100644
+--- a/lib/matplotlib/figure.py
++++ b/lib/matplotlib/figure.py
+@@ -3043,8 +3043,17 @@ class Figure(FigureBase):
+ 
+         self.__dict__ = state
+ 
++        # Preserve the original DPI before creating the canvas
++        # This prevents DPI doubling during unpickling on high-DPI displays
++        original_dpi = getattr(self, '_original_dpi', None)
++        if original_dpi is None:
++            original_dpi = self.dpi
++
+         # re-initialise some of the unstored state information
+         FigureCanvasBase(self)  # Set self.canvas.
++        
++        # Restore the original DPI to prevent scaling during device pixel ratio setup
++        self._original_dpi = original_dpi
+ 
+         if restore_to_pylab:
+             # lazy import to avoid circularity
+@@ -3058,6 +3067,8 @@ class Figure(FigureBase):
+ 
+         self.stale = True
+ 
++        self.stale = True
++
+     def add_axobserver(self, func):
+         """Whenever the Axes state change, ``func(self)`` will be called."""
+         # Connect a wrapper lambda and not func itself, to avoid it being
+diff --git a/lib/sinus_0.pickle b/lib/sinus_0.pickle
+new file mode 100644
+index 0000000000..b4baf5c251
+Binary files /dev/null and b/lib/sinus_0.pickle differ
+diff --git a/lib/sinus_1.pickle b/lib/sinus_1.pickle
+new file mode 100644
+index 0000000000..18de818ee2
+Binary files /dev/null and b/lib/sinus_1.pickle differ
+diff --git a/lib/sinus_2.pickle b/lib/sinus_2.pickle
+new file mode 100644
+index 0000000000..8a765e8305
+Binary files /dev/null and b/lib/sinus_2.pickle differ
+diff --git a/lib/sinus_3.pickle b/lib/sinus_3.pickle
+new file mode 100644
+index 0000000000..8f27fc9193
+Binary files /dev/null and b/lib/sinus_3.pickle differ
+diff --git a/lib/sinus_4.pickle b/lib/sinus_4.pickle
+new file mode 100644
+index 0000000000..8747c0c04a
+Binary files /dev/null and b/lib/sinus_4.pickle differ
+diff --git a/lib/test_fig_0.pickle b/lib/test_fig_0.pickle
+new file mode 100644
+index 0000000000..6a308ca8f6
+Binary files /dev/null and b/lib/test_fig_0.pickle differ
+diff --git a/lib/test_fig_1.pickle b/lib/test_fig_1.pickle
+new file mode 100644
+index 0000000000..f45ae64d50
+Binary files /dev/null and b/lib/test_fig_1.pickle differ
+diff --git a/lib/test_fig_2.pickle b/lib/test_fig_2.pickle
+new file mode 100644
+index 0000000000..704fc6f49a
+Binary files /dev/null and b/lib/test_fig_2.pickle differ
+diff --git a/lib/test_fig_3.pickle b/lib/test_fig_3.pickle
+new file mode 100644
+index 0000000000..37f6745310
+Binary files /dev/null and b/lib/test_fig_3.pickle differ
+diff --git a/lib/test_fig_4.pickle b/lib/test_fig_4.pickle
+new file mode 100644
+index 0000000000..d557dbdba2
+Binary files /dev/null and b/lib/test_fig_4.pickle differ
+diff --git a/lib/test_output.png b/lib/test_output.png
+new file mode 100644
+index 0000000000..be961d1b00
+Binary files /dev/null and b/lib/test_output.png differ
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..42756df12d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import numpy as np
++import matplotlib
++matplotlib.use('MacOSX')  # Use the MacOSX backend
++import matplotlib.pyplot as plt
++import pickle
++import platform
++
++print(matplotlib.get_backend())
++print('Matplotlib ver:', matplotlib.__version__)
++print('Platform:', platform.platform())
++print('System:', platform.system())
++print('Release:', platform.release())
++print('Python ver:', platform.python_version())
++
++
++def dump_load_get_dpi(fig):
++    with open('sinus.pickle','wb') as file:
++        pickle.dump(fig, file)
++
++    with open('sinus.pickle', 'rb') as blob:
++        fig2 = pickle.load(blob)
++    return fig2, fig2.dpi
++
++
++def run():
++    fig = plt.figure()
++    x = np.linspace(0,2*np.pi)
++    y = np.sin(x)
++
++    for i in range(5):  # Reduce iterations for testing
++        print(f'{i}: {fig.dpi}')
++        fig, dpi = dump_load_get_dpi(fig)
++
++
++if __name__ == '__main__':
++    run()

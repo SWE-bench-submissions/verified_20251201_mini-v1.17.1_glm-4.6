@@ -1,0 +1,244 @@
+diff --git a/sympy/sets/handlers/issubset.py b/sympy/sets/handlers/issubset.py
+index fdca06025a..0ba6466323 100644
+--- a/sympy/sets/handlers/issubset.py
++++ b/sympy/sets/handlers/issubset.py
+@@ -133,3 +133,25 @@ def is_subset_sets(a, b): # noqa:F811
+ @dispatch(Rationals, Range)  # type: ignore # noqa:F811
+ def is_subset_sets(a, b): # noqa:F811
+     return False
++
++# Handler for FiniteSet subset of ProductSet
++@dispatch(FiniteSet, ProductSet)  # type: ignore # noqa:F811
++def is_subset_sets(a_finiteset, b_productset): # noqa:F811
++    # If the FiniteSet has tuples of the correct length, check if all elements are in the ProductSet
++    if a_finiteset.is_finite:
++        return fuzzy_and(b_productset.contains(elem) for elem in a_finiteset)
++    else:
++        # If FiniteSet is somehow infinite and ProductSet is finite, cannot be a subset
++        if b_productset.is_finite_set:
++            return False
++        return None
++
++# Handler for ProductSet subset of FiniteSet  
++@dispatch(ProductSet, FiniteSet)  # type: ignore # noqa:F811
++def is_subset_sets(a_productset, b_finiteset): # noqa:F811
++    # If ProductSet is finite, check if all elements are in the FiniteSet
++    if a_productset.is_finite_set:
++        return fuzzy_and(b_finiteset.contains(elem) for elem in a_productset)
++    else:
++        # If ProductSet is infinite and FiniteSet is finite, cannot be a subset
++        return False
+diff --git a/sympy/sets/sets.py b/sympy/sets/sets.py
+index 3c4aa86e36..f614bfe8ec 100644
+--- a/sympy/sets/sets.py
++++ b/sympy/sets/sets.py
+@@ -395,9 +395,6 @@ def is_subset(self, other):
+         if self.intersect(other) == self:
+             return True
+ 
+-    def _eval_is_subset(self, other):
+-        '''Returns a fuzzy bool for whether self is a subset of other.'''
+-        return None
+ 
+     def _eval_is_superset(self, other):
+         '''Returns a fuzzy bool for whether self is a subset of other.'''
+@@ -859,6 +856,34 @@ def _measure(self):
+             measure *= s.measure
+         return measure
+ 
++
++
++
++
++
++    def _eval_is_subset(self, other):
++        """
++        Returns a fuzzy bool for whether self is a subset of other.
++        """
++        # If other is also a ProductSet, check component-wise
++        if isinstance(other, ProductSet):
++            if len(self.sets) != len(other.sets):
++                return False
++            return fuzzy_and(s.is_subset(o) for s, o in zip(self.sets, other.sets))
++        
++        # If other is a FiniteSet, check if all elements of self are in other
++        if isinstance(other, FiniteSet):
++            if self.is_finite_set:
++                return fuzzy_and(other.contains(elem) for elem in self)
++            else:
++                # If self is infinite and other is finite, cannot be a subset
++                return False
++        
++        # Use intersection method as a fallback
++        if self.intersect(other) == self:
++            return True
++        return None
++
+     def __len__(self):
+         return reduce(lambda a, b: a*b, (len(s) for s in self.args))
+ 
+@@ -1660,6 +1685,11 @@ def _contains(self, other):
+     def as_relational(self, symbol):
+         return false
+ 
++
++
++
++
++
+     def __len__(self):
+         return 0
+ 
+@@ -1869,29 +1899,12 @@ def _contains(self, other):
+         else:
+             # evaluate=True is needed to override evaluate=False context;
+             # we need Eq to do the evaluation
+-            return fuzzy_or(fuzzy_bool(Eq(e, other, evaluate=True))
+-                for e in self.args)
++            return fuzzy_or(fuzzy_bool(Eq(e, other, evaluate=True)) for e in self.args)
+ 
+     def _eval_is_subset(self, other):
+         return fuzzy_and(other._contains(e) for e in self.args)
+ 
+-    @property
+-    def _boundary(self):
+-        return self
+ 
+-    @property
+-    def _inf(self):
+-        from sympy.functions.elementary.miscellaneous import Min
+-        return Min(*self)
+-
+-    @property
+-    def _sup(self):
+-        from sympy.functions.elementary.miscellaneous import Max
+-        return Max(*self)
+-
+-    @property
+-    def measure(self):
+-        return 0
+ 
+     def __len__(self):
+         return len(self.args)
+@@ -2145,6 +2158,11 @@ def __iter__(self):
+         else:
+             raise ValueError("'%s' is not iterable." % self)
+ 
++
++
++
++
++
+     def __len__(self):
+         """
+         Returns the length of the disjoint union, i.e., the number of elements in the set.
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..b8f1e34adf
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,43 @@
++from sympy import FiniteSet, ProductSet, Interval
++
++# Test case from the PR
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++print("=== Test case from PR ===")
++print("b =", b)
++print("c =", c)
++print("b.intersection(c) == c.intersection(b):", b.intersection(c) == c.intersection(b))
++print("b.is_subset(c):", b.is_subset(c))
++print("c.is_subset(b):", c.is_subset(b))
++
++# Additional test cases
++print("\n=== Additional test cases ===")
++
++# Test 1: ProductSet subset of another ProductSet
++d = ProductSet(FiniteSet(1), FiniteSet(1, 2))
++e = ProductSet(FiniteSet(1, 2), FiniteSet(1, 2, 3))
++print("d =", d)
++print("e =", e)
++print("d.is_subset(e):", d.is_subset(e))
++print("e.is_subset(d):", e.is_subset(d))
++
++# Test 2: Empty set cases
++from sympy import S
++f = FiniteSet()
++g = ProductSet(f, a)
++h = ProductSet(a, a)
++print("\nEmpty set tests:")
++print("f =", f)
++print("g =", g)
++print("h.is_subset(S.EmptySet):", h.is_subset(S.EmptySet))
++print("S.EmptySet.is_subset(h):", S.EmptySet.is_subset(h))
++
++# Test 3: Different cases
++i = FiniteSet((1, 1))
++j = ProductSet(FiniteSet(1), FiniteSet(1))
++print("\ni =", i)
++print("j =", j)
++print("i.is_subset(j):", i.is_subset(j))
++print("j.is_subset(i):", j.is_subset(i))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d361f686c2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,27 @@
++from sympy import FiniteSet, ProductSet
++
++# Test edge cases that should return False
++print("=== Edge cases that should return False ===")
++
++# Case 1: ProductSet with different dimensions
++a = ProductSet(FiniteSet(1, 2), FiniteSet(3, 4))
++b = ProductSet(FiniteSet(1, 2, 3), FiniteSet(4, 5, 6))
++print("a =", a)
++print("b =", b)
++print("a.is_subset(b):", a.is_subset(b))  # Should be False (different element sets)
++
++# Case 2: FiniteSet with elements not in ProductSet
++c = FiniteSet((1, 3), (2, 5))
++d = ProductSet(FiniteSet(1, 2), FiniteSet(3, 4))
++print("c =", c)
++print("d =", d)
++print("c.is_subset(d):", c.is_subset(d))  # Should be False ((2,5) not in d)
++
++# Case 3: Infinite ProductSet vs FiniteSet
++from sympy import Interval
++e = ProductSet(Interval(0, 1), Interval(0, 1))  # Infinite
++f = FiniteSet((0.5, 0.5), (0.25, 0.75))  # Finite
++print("e =", e)
++print("f =", f)
++print("e.is_subset(f):", e.is_subset(f))  # Should be False (infinite vs finite)
++print("f.is_subset(e):", f.is_subset(e))  # Should be True (all f elements in e)
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..fc8b82c1cb
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,22 @@
++from sympy import FiniteSet, ProductSet, Eq
++
++# Reproduce the issue from the PR description
++a = FiniteSet(1, 2)
++b = ProductSet(a, a)
++c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++print("b =", b)
++print("c =", c)
++print("b.intersection(c) == c.intersection(b):", b.intersection(c) == c.intersection(b))
++
++print("\nTesting is_subset:")
++print("b.is_subset(c):", b.is_subset(c))
++print("c.is_subset(b):", c.is_subset(b))
++
++# Test the simplification issue (this should also fail)
++try:
++    print("\nTesting Eq(b, c).simplify():")
++    result = Eq(b, c).simplify()
++    print("Result:", result)
++except Exception as e:
++    print("Error:", e)

@@ -1,0 +1,565 @@
+diff --git a/django/http/response.py b/django/http/response.py
+index e00bcacefb..1d369f0046 100644
+--- a/django/http/response.py
++++ b/django/http/response.py
+@@ -210,13 +210,16 @@ class HttpResponseBase:
+         value = signing.get_cookie_signer(salt=key + salt).sign(value)
+         return self.set_cookie(key, value, **kwargs)
+ 
+-    def delete_cookie(self, key, path='/', domain=None):
++    def delete_cookie(self, key, path='/', domain=None, samesite=None):
+         # Most browsers ignore the Set-Cookie header if the cookie name starts
+         # with __Host- or __Secure- and the cookie doesn't use the secure flag.
+         secure = key.startswith(('__Secure-', '__Host-'))
++        # Cookies with SameSite=None must have the Secure attribute
++        if samesite and samesite.lower() == 'none':
++            secure = True
+         self.set_cookie(
+             key, max_age=0, path=path, domain=domain, secure=secure,
+-            expires='Thu, 01 Jan 1970 00:00:00 GMT',
++            expires='Thu, 01 Jan 1970 00:00:00 GMT', samesite=samesite,
+         )
+ 
+     # Common methods used by subclasses
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 0000000000..ade1bb3fc9
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++)
++django.setup()
++
++def test_backward_compatibility():
++    """Test that existing code still works without samesite parameter"""
++    print("Testing backward compatibility:")
++    
++    # Test old behavior - no samesite parameter
++    response = HttpResponse()
++    
++    # This should work exactly as before
++    response.delete_cookie('test_cookie')
++    print(f"delete_cookie('test_cookie'): {response.cookies['test_cookie']}")
++    
++    response.delete_cookie('test_cookie', path='/admin')
++    print(f"delete_cookie('test_cookie', path='/admin'): {response.cookies['test_cookie']}")
++    
++    response.delete_cookie('__Secure-test')
++    print(f"delete_cookie('__Secure-test'): {response.cookies['__Secure-test']}")
++    
++    # Test that the signature still accepts the old parameters
++    import inspect
++    sig = inspect.signature(response.delete_cookie)
++    params = list(sig.parameters.keys())
++    print(f"Parameters: {params}")
++    
++    # Should have key, path, domain, samesite (new optional parameter)
++    expected_params = ['key', 'path', 'domain', 'samesite']
++    has_all_params = all(param in params for param in expected_params)
++    print(f"Has expected parameters: {has_all_params}")
++    
++    # Check default values
++    defaults = {name: param.default for name, param in sig.parameters.items() if param.default != param.empty}
++    print(f"Defaults: {defaults}")
++    
++    return has_all_params
++
++if __name__ == '__main__':
++    success = test_backward_compatibility()
++    print(f"\nBackward compatibility: {'PASS' if success else 'FAIL'}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c06fc972de
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++django.setup()
++
++def test_comprehensive():
++    """Comprehensive test covering all scenarios"""
++    print("Comprehensive testing of delete_cookie fix:")
++    
++    test_cases = [
++        # (key, samesite, expected_secure, description)
++        ('test', 'None', True, "SameSite=None should set Secure=True"),
++        ('test', 'none', True, "SameSite=none (lowercase) should set Secure=True"),
++        ('test', 'Lax', False, "SameSite=Lax should not set Secure"),
++        ('test', 'Strict', False, "SameSite=Strict should not set Secure"),
++        ('test', None, False, "No samesite should not set Secure"),
++        ('__Secure-test', None, True, "__Secure- prefix should set Secure"),
++        ('__Host-test', None, True, "__Host- prefix should set Secure"),
++        ('__Secure-test', 'Lax', True, "__Secure- with Lax should set Secure"),
++        ('__Secure-test', 'None', True, "__Secure- with None should set Secure"),
++    ]
++    
++    all_passed = True
++    
++    for i, (key, samesite, expected_secure, description) in enumerate(test_cases, 1):
++        response = HttpResponse()
++        
++        if samesite:
++            response.delete_cookie(key, samesite=samesite)
++        else:
++            response.delete_cookie(key)
++        
++        cookie_str = str(response.cookies[key])
++        has_secure = 'secure' in cookie_str.lower()
++        has_samesite = samesite and f'samesite={samesite.lower()}' in cookie_str.lower()
++        
++        # Verify secure flag
++        secure_correct = has_secure == expected_secure
++        
++        # Verify samesite is preserved when specified
++        samesite_correct = (samesite is None) or has_samesite
++        
++        passed = secure_correct and samesite_correct
++        all_passed = all_passed and passed
++        
++        status = "PASS" if passed else "FAIL"
++        print(f"{i:2d}. {description}")
++        print(f"    Cookie: {response.cookies[key]}")
++        print(f"    Expected Secure: {expected_secure}, Got Secure: {has_secure}")
++        print(f"    Samesite preserved: {samesite_correct}")
++        print(f"    Result: {status}")
++        print()
++    
++    return all_passed
++
++if __name__ == '__main__':
++    success = test_comprehensive()
++    print(f"{'='*60}")
++    print(f"COMPREHENSIVE TEST RESULT: {'ALL PASSED' if success else 'SOME FAILED'}")
++    print(f"{'='*60}")
+diff --git a/test_core_fix.py b/test_core_fix.py
+new file mode 100644
+index 0000000000..1f26adec69
+--- /dev/null
++++ b/test_core_fix.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++)
++django.setup()
++
++def test_core_functionality():
++    """Test the core fix for delete_cookie samesite handling"""
++    print("Testing core delete_cookie fix:")
++    
++    # Test the exact issue from the PR: SameSite=None without Secure
++    print("\n1. Testing SameSite=None (main issue):")
++    response = HttpResponse()
++    response.delete_cookie('messages', samesite='None')
++    
++    cookie_str = str(response.cookies['messages'])
++    has_samesite_none = 'samesite=none' in cookie_str.lower()
++    has_secure = 'secure' in cookie_str.lower()
++    is_browser_compatible = has_samesite_none and has_secure
++    
++    print(f"   Cookie: {response.cookies['messages']}")
++    print(f"   Has SameSite=None: {has_samesite_none}")
++    print(f"   Has Secure: {has_secure}")
++    print(f"   Browser compatible: {is_browser_compatible}")
++    
++    # Test SameSite=Lax (should not set Secure)
++    print("\n2. Testing SameSite=Lax:")
++    response2 = HttpResponse()
++    response2.delete_cookie('messages', samesite='Lax')
++    
++    cookie_str2 = str(response2.cookies['messages'])
++    has_samesite_lax = 'samesite=lax' in cookie_str2.lower()
++    has_secure_lax = 'secure' in cookie_str2.lower()
++    is_correct_lax = has_samesite_lax and not has_secure_lax
++    
++    print(f"   Cookie: {response2.cookies['messages']}")
++    print(f"   Has SameSite=Lax: {has_samesite_lax}")
++    print(f"   Has Secure: {has_secure_lax}")
++    print(f"   Correct behavior: {is_correct_lax}")
++    
++    # Test no samesite (backward compatibility)
++    print("\n3. Testing backward compatibility (no samesite):")
++    response3 = HttpResponse()
++    response3.delete_cookie('messages')
++    
++    cookie_str3 = str(response3.cookies['messages'])
++    has_no_samesite = 'samesite' not in cookie_str3.lower()
++    no_secure = 'secure' not in cookie_str3.lower()
++    is_backward_compat = has_no_samesite and no_secure
++    
++    print(f"   Cookie: {response3.cookies['messages']}")
++    print(f"   No SameSite: {has_no_samesite}")
++    print(f"   No Secure: {no_secure}")
++    print(f"   Backward compatible: {is_backward_compat}")
++    
++    # Test __Secure- prefix behavior
++    print("\n4. Testing __Secure- prefix:")
++    response4 = HttpResponse()
++    response4.delete_cookie('__Secure-messages')
++    
++    cookie_str4 = str(response4.cookies['__Secure-messages'])
++    has_secure_prefix = 'secure' in cookie_str4.lower()
++    
++    print(f"   Cookie: {response4.cookies['__Secure-messages']}")
++    print(f"   Has Secure: {has_secure_prefix}")
++    
++    return (is_browser_compatible and is_correct_lax and 
++            is_backward_compat and has_secure_prefix)
++
++if __name__ == '__main__':
++    success = test_core_functionality()
++    print(f"\n{'='*50}")
++    print(f"FINAL RESULT: {'ALL TESTS PASSED - FIX WORKS!' if success else 'SOME TESTS FAILED'}")
++    print(f"{'='*50}")
+diff --git a/test_delete_cookie.py b/test_delete_cookie.py
+new file mode 100644
+index 0000000000..f31663a24d
+--- /dev/null
++++ b/test_delete_cookie.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++)
++django.setup()
++
++def test_delete_cookie_samesite():
++    """Test that delete_cookie preserves samesite attribute"""
++    response = HttpResponse()
++    
++    # Set a cookie with samesite
++    response.set_cookie('test_cookie', 'value', samesite='Lax')
++    print("After set_cookie with samesite='Lax':")
++    print(response.cookies)
++    
++    # Delete the cookie - this should preserve samesite
++    response.delete_cookie('test_cookie')
++    print("\nAfter delete_cookie (current implementation):")
++    print(response.cookies)
++    
++    # Check if samesite is preserved
++    cookie_str = str(response.cookies['test_cookie'])
++    has_samesite = 'samesite' in cookie_str.lower()
++    print(f"\nHas samesite attribute: {has_samesite}")
++    
++    return has_samesite
++
++if __name__ == '__main__':
++    result = test_delete_cookie_samesite()
++    print(f"\nTest result: {'PASS' if result else 'FAIL'}")
+diff --git a/test_delete_cookie_detailed.py b/test_delete_cookie_detailed.py
+new file mode 100644
+index 0000000000..84cf8aebaa
+--- /dev/null
++++ b/test_delete_cookie_detailed.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++)
++django.setup()
++
++def test_delete_cookie_scenarios():
++    """Test various delete_cookie scenarios"""
++    response = HttpResponse()
++    
++    # Test 1: Cookie with SameSite=None (the problematic case)
++    response.set_cookie('messages', 'test_value', samesite='None')
++    print("Test 1 - Set cookie with samesite='None':")
++    print(f"Cookie: {response.cookies['messages']}")
++    
++    # Delete the cookie
++    response.delete_cookie('messages')
++    print("After delete_cookie:")
++    print(f"Cookie: {response.cookies['messages']}")
++    cookie_str = str(response.cookies['messages'])
++    has_samesite_none = 'samesite=none' in cookie_str.lower()
++    has_secure = 'secure' in cookie_str.lower()
++    print(f"Has samesite=none: {has_samesite_none}")
++    print(f"Has secure: {has_secure}")
++    print(f"Problematic case (samesite=none without secure): {has_samesite_none and not has_secure}")
++    print()
++    
++    # Test 2: Cookie with SameSite=Lax
++    response2 = HttpResponse()
++    response2.set_cookie('test_lax', 'value', samesite='Lax')
++    print("Test 2 - Set cookie with samesite='Lax':")
++    print(f"Cookie: {response2.cookies['test_lax']}")
++    
++    response2.delete_cookie('test_lax')
++    print("After delete_cookie:")
++    print(f"Cookie: {response2.cookies['test_lax']}")
++    cookie_str2 = str(response2.cookies['test_lax'])
++    has_samesite_lax = 'samesite=lax' in cookie_str2.lower()
++    print(f"Has samesite=lax: {has_samesite_lax}")
++    print()
++    
++    # Test 3: Check the current delete_cookie signature
++    import inspect
++    print("Test 3 - Current delete_cookie signature:")
++    print(f"Signature: {inspect.signature(response.delete_cookie)}")
++    
++    return has_samesite_none and not has_secure
++
++if __name__ == '__main__':
++    problematic = test_delete_cookie_scenarios()
++    print(f"\nProblematic case detected: {'YES' if problematic else 'NO'}")
+diff --git a/test_fixed_delete_cookie.py b/test_fixed_delete_cookie.py
+new file mode 100644
+index 0000000000..e101d6edc0
+--- /dev/null
++++ b/test_fixed_delete_cookie.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++)
++django.setup()
++
++def test_fixed_delete_cookie():
++    """Test the fixed delete_cookie method"""
++    print("Testing fixed delete_cookie method:")
++    
++    # Test 1: SameSite=None should automatically set Secure=True
++    response1 = HttpResponse()
++    response1.delete_cookie('test_cookie', samesite='None')
++    cookie_str1 = str(response1.cookies['test_cookie'])
++    has_samesite_none = 'samesite=none' in cookie_str1.lower()
++    has_secure = 'secure' in cookie_str1.lower()
++    print(f"Test 1 - samesite='None':")
++    print(f"  Cookie: {response1.cookies['test_cookie']}")
++    print(f"  Has samesite=none: {has_samesite_none}")
++    print(f"  Has secure: {has_secure}")
++    print(f"  Result: {'PASS' if has_samesite_none and has_secure else 'FAIL'}")
++    print()
++    
++    # Test 2: SameSite=Lax should not automatically set Secure
++    response2 = HttpResponse()
++    response2.delete_cookie('test_cookie', samesite='Lax')
++    cookie_str2 = str(response2.cookies['test_cookie'])
++    has_samesite_lax = 'samesite=lax' in cookie_str2.lower()
++    has_secure_lax = 'secure' in cookie_str2.lower()
++    print(f"Test 2 - samesite='Lax':")
++    print(f"  Cookie: {response2.cookies['test_cookie']}")
++    print(f"  Has samesite=lax: {has_samesite_lax}")
++    print(f"  Has secure: {has_secure_lax}")
++    print(f"  Result: {'PASS' if has_samesite_lax and not has_secure_lax else 'FAIL'}")
++    print()
++    
++    # Test 3: No samesite specified should not set Secure (unless key starts with __Secure- or __Host-)
++    response3 = HttpResponse()
++    response3.delete_cookie('test_cookie')
++    cookie_str3 = str(response3.cookies['test_cookie'])
++    has_secure3 = 'secure' in cookie_str3.lower()
++    print(f"Test 3 - no samesite:")
++    print(f"  Cookie: {response3.cookies['test_cookie']}")
++    print(f"  Has secure: {has_secure3}")
++    print(f"  Result: {'PASS' if not has_secure3 else 'FAIL'}")
++    print()
++    
++    # Test 4: __Secure- prefix should set Secure even without samesite
++    response4 = HttpResponse()
++    response4.delete_cookie('__Secure-test')
++    cookie_str4 = str(response4.cookies['__Secure-test'])
++    has_secure4 = 'secure' in cookie_str4.lower()
++    print(f"Test 4 - __Secure- prefix:")
++    print(f"  Cookie: {response4.cookies['__Secure-test']}")
++    print(f"  Has secure: {has_secure4}")
++    print(f"  Result: {'PASS' if has_secure4 else 'FAIL'}")
++    print()
++    
++    # Test 5: SameSite=None with __Secure- prefix
++    response5 = HttpResponse()
++    response5.delete_cookie('__Secure-test', samesite='None')
++    cookie_str5 = str(response5.cookies['__Secure-test'])
++    has_samesite_none5 = 'samesite=none' in cookie_str5.lower()
++    has_secure5 = 'secure' in cookie_str5.lower()
++    print(f"Test 5 - __Secure- prefix with samesite='None':")
++    print(f"  Cookie: {response5.cookies['__Secure-test']}")
++    print(f"  Has samesite=none: {has_samesite_none5}")
++    print(f"  Has secure: {has_secure5}")
++    print(f"  Result: {'PASS' if has_samesite_none5 and has_secure5 else 'FAIL'}")
++    
++    return (has_samesite_none and has_secure and 
++            has_samesite_lax and not has_secure_lax and
++            not has_secure3 and has_secure4 and
++            has_samesite_none5 and has_secure5)
++
++if __name__ == '__main__':
++    success = test_fixed_delete_cookie()
++    print(f"\nOverall result: {'ALL TESTS PASSED' if success else 'SOME TESTS FAILED'}")
+diff --git a/test_messages_scenario.py b/test_messages_scenario.py
+new file mode 100644
+index 0000000000..a6c3ad6050
+--- /dev/null
++++ b/test_messages_scenario.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++from django.http import HttpResponse, JsonResponse
++from django.contrib.messages.storage.cookie import CookieStorage
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'django.contrib.sessions',
++        'django.contrib.messages',
++        'django.contrib.staticfiles',
++    ],
++    MIDDLEWARE=[
++        'django.contrib.sessions.middleware.SessionMiddleware',
++        'django.contrib.messages.middleware.MessageMiddleware',
++    ],
++    SESSION_COOKIE_SAMESITE='Lax',
++    SESSION_COOKIE_SECURE=False,
++    SESSION_COOKIE_HTTPONLY=True,
++    MESSAGE_STORAGE='django.contrib.messages.storage.cookie.CookieStorage',
++)
++django.setup()
++
++def test_messages_scenario():
++    """Test the exact scenario described in the PR"""
++    print("Testing messages scenario (PR issue):")
++    
++    # Simulate the messages framework behavior
++    response = HttpResponse()
++    
++    # First, set a message cookie (this would be done by the messages framework)
++    storage = CookieStorage(response)
++    storage.add(serializers = {'test': 'message'})
++    prepared_response = storage.update_response(response)
++    
++    print("After setting message:")
++    if 'messages' in prepared_response.cookies:
++        print(f"  Messages cookie: {prepared_response.cookies['messages']}")
++    
++    # Now simulate the case where there are no messages (cookie should be deleted)
++    empty_response = HttpResponse()
++    empty_storage = CookieStorage(empty_response)
++    # When there are no messages, the framework calls delete_cookie
++    empty_response.delete_cookie('messages', samesite='Lax')  # This is how it should be called
++    
++    print("After deleting message with samesite='Lax':")
++    if 'messages' in empty_response.cookies:
++        cookie_str = str(empty_response.cookies['messages'])
++        print(f"  Messages cookie: {empty_response.cookies['messages']}")
++        has_samesite = 'samesite' in cookie_str.lower()
++        print(f"  Has samesite: {has_samesite}")
++        return has_samesite
++    
++    return False
++
++def test_problematic_scenario():
++    """Test the problematic scenario from the PR - SameSite=None without Secure"""
++    print("\nTesting problematic scenario:")
++    
++    response = HttpResponse()
++    
++    # This would be the problematic case - cookie with SameSite=None
++    response.delete_cookie('messages', samesite='None')
++    
++    cookie_str = str(response.cookies['messages'])
++    has_samesite_none = 'samesite=none' in cookie_str.lower()
++    has_secure = 'secure' in cookie_str.lower()
++    
++    print(f"  Cookie: {response.cookies['messages']}")
++    print(f"  Has samesite=none: {has_samesite_none}")
++    print(f"  Has secure: {has_secure}")
++    
++    # This should now be fixed - SameSite=None should have Secure=True
++    is_fixed = has_samesite_none and has_secure
++    print(f"  Issue fixed: {is_fixed}")
++    
++    return is_fixed
++
++if __name__ == '__main__':
++    try:
++        test1_result = test_messages_scenario()
++        test2_result = test_problematic_scenario()
++        print(f"\nOverall result: {'PASS' if test1_result and test2_result else 'FAIL'}")
++    except Exception as e:
++        print(f"Error during testing: {e}")
++        print("FAIL")

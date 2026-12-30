@@ -1,0 +1,566 @@
+diff --git a/detailed_test.py b/detailed_test.py
+new file mode 100644
+index 0000000000..4ddc29487d
+--- /dev/null
++++ b/detailed_test.py
+@@ -0,0 +1,66 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++
++# Create a custom storage for testing
++other_storage = FileSystemStorage(location='/tmp/other')
++
++def get_default_storage():
++    return default_storage
++
++def get_other_storage():
++    return other_storage
++
++class TestModel1(models.Model):
++    # This should reproduce the bug
++    my_file = models.FileField(storage=get_default_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel2(models.Model):
++    # This should work correctly
++    my_file = models.FileField(storage=get_other_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the deconstruction
++print("=== Test case 1: Callable returns default_storage ===")
++field1 = TestModel1._meta.get_field('my_file')
++name, path, args, kwargs = field1.deconstruct()
++print("Deconstructed field kwargs:", kwargs)
++print("Has storage kwarg:", 'storage' in kwargs)
++print("self.storage is default_storage:", field1.storage is default_storage)
++print("hasattr _storage_callable:", hasattr(field1, '_storage_callable'))
++
++print("\n=== Test case 2: Callable returns other_storage ===")
++field2 = TestModel2._meta.get_field('my_file')
++name, path, args, kwargs = field2.deconstruct()
++print("Deconstructed field kwargs:", kwargs)
++print("Has storage kwarg:", 'storage' in kwargs)
++print("self.storage is default_storage:", field2.storage is default_storage)
++print("hasattr _storage_callable:", hasattr(field2, '_storage_callable'))
+diff --git a/django/db/models/fields/files.py b/django/db/models/fields/files.py
+index 7a99b12691..bcf150516b 100644
+--- a/django/db/models/fields/files.py
++++ b/django/db/models/fields/files.py
+@@ -295,7 +295,7 @@ class FileField(Field):
+         if kwargs.get("max_length") == 100:
+             del kwargs["max_length"]
+         kwargs["upload_to"] = self.upload_to
+-        if self.storage is not default_storage:
++        if hasattr(self, "_storage_callable") or self.storage is not default_storage:
+             kwargs["storage"] = getattr(self, "_storage_callable", self.storage)
+         return name, path, args, kwargs
+ 
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..19f4db8d0c
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,95 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++
++# Create a custom storage for testing
++other_storage = FileSystemStorage(location='/tmp/other')
++
++def get_default_storage():
++    return default_storage
++
++def get_other_storage():
++    return other_storage
++
++class TestModel1(models.Model):
++    # Callable returns default_storage
++    my_file = models.FileField(storage=get_default_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel2(models.Model):
++    # Callable returns other storage
++    my_file = models.FileField(storage=get_other_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel3(models.Model):
++    # Directly use default_storage (no callable)
++    my_file = models.FileField(storage=default_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel4(models.Model):
++    # Directly use other storage (no callable)
++    my_file = models.FileField(storage=other_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel5(models.Model):
++    # No storage specified (should use default_storage)
++    my_file = models.FileField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test all cases
++test_cases = [
++    ("Callable returns default_storage", TestModel1),
++    ("Callable returns other_storage", TestModel2),
++    ("Direct default_storage", TestModel3),
++    ("Direct other_storage", TestModel4),
++    ("No storage specified", TestModel5),
++]
++
++for description, model_class in test_cases:
++    print(f"\n=== {description} ===")
++    field = model_class._meta.get_field('my_file')
++    name, path, args, kwargs = field.deconstruct()
++    print("Deconstructed kwargs:", kwargs)
++    print("Has storage kwarg:", 'storage' in kwargs)
++    print("hasattr _storage_callable:", hasattr(field, '_storage_callable'))
++    print("storage is default_storage:", field.storage is default_storage)
++    
++    if 'storage' in kwargs:
++        storage_val = kwargs['storage']
++        if callable(storage_val):
++            print(f"Storage is callable: {storage_val.__name__}")
++        else:
++            print(f"Storage is object: {storage_val}")
+diff --git a/migration_test.py b/migration_test.py
+new file mode 100644
+index 0000000000..e77ab9de95
+--- /dev/null
++++ b/migration_test.py
+@@ -0,0 +1,74 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations import Migration
++from django.db.migrations.operations import CreateModel
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++other_storage = FileSystemStorage(location='/media/other')
++
++def get_storage():
++    return default_storage  # Always return default_storage for this test
++
++class MyModel(models.Model):
++    my_file = models.FileField(storage=get_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a migration with this model
++migration = Migration('0001_initial', 'test')
++operations = [
++    CreateModel(
++        'MyModel',
++        fields=[
++            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++            ('my_file', models.FileField(storage=get_storage)),
++        ],
++        options={}
++    )
++]
++migration.operations = operations
++
++# Write the migration to see the output
++writer = MigrationWriter(migration)
++migration_string = writer.as_string()
++
++print("Generated migration code:")
++print("=" * 50)
++print(migration_string)
++print("=" * 50)
++
++# Check if the storage kwarg is preserved
++if 'storage=get_storage' in migration_string:
++    print("✓ SUCCESS: Storage callable is preserved in migration")
++else:
++    print("✗ FAILURE: Storage callable is missing from migration")
++    
++if 'models.FileField(' in migration_string and 'storage=' not in migration_string:
++    print("✗ FAILURE: FileField has no storage argument (this was the bug)")
++else:
++    print("✓ SUCCESS: FileField has storage argument")
+diff --git a/migration_test_fixed.py b/migration_test_fixed.py
+new file mode 100644
+index 0000000000..9c02feee35
+--- /dev/null
++++ b/migration_test_fixed.py
+@@ -0,0 +1,81 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations import Migration
++from django.db.migrations.operations import CreateModel
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++other_storage = FileSystemStorage(location='/media/other')
++
++def get_storage():
++    return default_storage  # Always return default_storage for this test
++
++class MyModel(models.Model):
++    my_file = models.FileField(storage=get_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a migration with this model
++migration = Migration('0001_initial', 'test')
++operations = [
++    CreateModel(
++        'MyModel',
++        fields=[
++            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++            ('my_file', models.FileField(storage=get_storage)),
++        ],
++        options={}
++    )
++]
++migration.operations = operations
++
++# Write the migration to see the output
++writer = MigrationWriter(migration)
++migration_string = writer.as_string()
++
++print("Generated migration code:")
++print("=" * 50)
++print(migration_string)
++print("=" * 50)
++
++# Check if the storage kwarg is preserved
++filefield_line = None
++for line in migration_string.split('\n'):
++    if 'FileField' in line:
++        filefield_line = line
++        break
++
++if filefield_line and 'storage=' in filefield_line:
++    print("✓ SUCCESS: Storage callable is preserved in migration")
++    print(f"Found in: {filefield_line.strip()}")
++else:
++    print("✗ FAILURE: Storage callable is missing from migration")
++    
++if filefield_line and 'models.FileField(' in filefield_line and 'storage=' not in filefield_line:
++    print("✗ FAILURE: FileField has no storage argument (this was the bug)")
++else:
++    print("✓ SUCCESS: FileField has storage argument")
+diff --git a/migration_test_other_storage.py b/migration_test_other_storage.py
+new file mode 100644
+index 0000000000..fb06889658
+--- /dev/null
++++ b/migration_test_other_storage.py
+@@ -0,0 +1,76 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations import Migration
++from django.db.migrations.operations import CreateModel
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++other_storage = FileSystemStorage(location='/media/other')
++
++def get_other_storage():
++    return other_storage
++
++class MyModel(models.Model):
++    my_file = models.FileField(storage=get_other_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a migration with this model
++migration = Migration('0001_initial', 'test')
++operations = [
++    CreateModel(
++        'MyModel',
++        fields=[
++            ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++            ('my_file', models.FileField(storage=get_other_storage)),
++        ],
++        options={}
++    )
++]
++migration.operations = operations
++
++# Write the migration to see the output
++writer = MigrationWriter(migration)
++migration_string = writer.as_string()
++
++print("Generated migration code (callable returns other_storage):")
++print("=" * 50)
++print(migration_string)
++print("=" * 50)
++
++# Check if the storage kwarg is preserved
++filefield_line = None
++for line in migration_string.split('\n'):
++    if 'FileField' in line:
++        filefield_line = line
++        break
++
++if filefield_line and 'storage=' in filefield_line:
++    print("✓ SUCCESS: Storage callable is preserved in migration")
++    print(f"Found in: {filefield_line.strip()}")
++else:
++    print("✗ FAILURE: Storage callable is missing from migration")
+diff --git a/pr_scenario_test.py b/pr_scenario_test.py
+new file mode 100644
+index 0000000000..bf306e258a
+--- /dev/null
++++ b/pr_scenario_test.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++import random
++
++# Reproduce exact scenario from PR description
++other_storage = FileSystemStorage(location='/media/other')
++
++def get_storage():
++    return random.choice([default_storage, other_storage])
++
++class MyModel(models.Model):
++    my_file = models.FileField(storage=get_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test multiple times to ensure consistent behavior
++print("Testing multiple deconstructions (should all include storage kwarg):")
++for i in range(10):
++    # Force random choice by creating new field instances
++    class TestModel(models.Model):
++        my_file = models.FileField(storage=get_storage)
++        class Meta:
++            app_label = 'test'
++    
++    field = TestModel._meta.get_field('my_file')
++    name, path, args, kwargs = field.deconstruct()
++    
++    has_storage = 'storage' in kwargs
++    storage_is_callable = has_storage and callable(kwargs['storage'])
++    
++    print(f"Iteration {i+1}: has_storage={has_storage}, is_callable={storage_is_callable}, storage={field.storage is default_storage}")
++    
++    # All should have storage kwarg and it should be the callable
++    assert has_storage, f"Iteration {i+1}: Storage kwarg should be present"
++    assert storage_is_callable, f"Iteration {i+1}: Storage should be callable"
++    assert kwargs['storage'].__name__ == 'get_storage', f"Iteration {i+1}: Should reference get_storage"
++
++print("\nAll tests passed! The issue is fixed.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..7b80850189
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,56 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db import models
++import random
++
++# Create a custom storage for testing
++other_storage = FileSystemStorage(location='/tmp/other')
++
++def get_storage():
++    return random.choice([default_storage, other_storage])
++
++class TestModel(models.Model):
++    my_file = models.FileField(storage=get_storage)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the deconstruction
++field = TestModel._meta.get_field('my_file')
++name, path, args, kwargs = field.deconstruct()
++
++print("Deconstructed field kwargs:", kwargs)
++print("Has storage kwarg:", 'storage' in kwargs)
++print("Original storage callable was stored:", hasattr(field, '_storage_callable'))
++if hasattr(field, '_storage_callable'):
++    print("Storage callable:", field._storage_callable)
++    print("Storage callable name:", field._storage_callable.__name__)
++
++# Test multiple times to see the randomness
++for i in range(5):
++    field2 = TestModel._meta.get_field('my_file')
++    name, path, args, kwargs = field2.deconstruct()
++    print(f"Iteration {i+1}: has storage kwarg = {'storage' in kwargs}")

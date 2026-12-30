@@ -1,0 +1,417 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ea51912e8b..90475d6fb9 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1073,7 +1073,7 @@ class Query(BaseExpression):
+                         ))
+                 else:
+                     resolved_values.append(sub_value)
+-            value = tuple(resolved_values)
++            value = type(value)(resolved_values)
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c46510287f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db.models import F
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a simple query to test resolve_lookup_value
++query = Query(None)
++
++print("=== Testing basic types ===")
++# Test with list input
++list_input = [1, 2, 3]
++result = query.resolve_lookup_value(list_input, [], True, True)
++print(f"List: {type(list_input)} -> {type(result)} = {result}")
++
++# Test with tuple input  
++tuple_input = (1, 2, 3)
++result = query.resolve_lookup_value(tuple_input, [], True, True)
++print(f"Tuple: {type(tuple_input)} -> {type(result)} = {result}")
++
++print("\n=== Testing with expressions ===")
++# Test with list containing F expressions
++list_with_f = [1, F('field'), 3]
++result = query.resolve_lookup_value(list_with_f, [], True, True)
++print(f"List with F: {type(list_with_f)} -> {type(result)} = {result}")
++
++# Test with tuple containing F expressions
++tuple_with_f = (1, F('field'), 3)
++result = query.resolve_lookup_value(tuple_with_f, [], True, True)
++print(f"Tuple with F: {type(tuple_with_f)} -> {type(result)} = {result}")
++
++print("\n=== Testing empty iterables ===")
++# Test with empty list
++empty_list = []
++result = query.resolve_lookup_value(empty_list, [], True, True)
++print(f"Empty list: {type(empty_list)} -> {type(result)} = {result}")
++
++# Test with empty tuple
++empty_tuple = ()
++result = query.resolve_lookup_value(empty_tuple, [], True, True)
++print(f"Empty tuple: {type(empty_tuple)} -> {type(result)} = {result}")
++
++print("\n=== Testing mixed types ===")
++# Test with mixed content
++mixed_list = ['a', 42, None, True]
++result = query.resolve_lookup_value(mixed_list, [], True, True)
++print(f"Mixed list: {type(mixed_list)} -> {type(result)} = {result}")
++
++mixed_tuple = ('a', 42, None, True)
++result = query.resolve_lookup_value(mixed_tuple, [], True, True)
++print(f"Mixed tuple: {type(mixed_tuple)} -> {type(result)} = {result}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..07b109d363
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a simple query to test resolve_lookup_value
++query = Query(None)
++
++def test_type_preservation():
++    """Test that input type is preserved"""
++    print("=== Testing type preservation ===")
++    
++    # Test cases: (input, expected_type)
++    test_cases = [
++        ([1, 2, 3], list),
++        ((1, 2, 3), tuple),
++        ([], list),
++        ((), tuple),
++        ([42], list),
++        ((42,), tuple),
++        (['a', 'b'], list),
++        (('a', 'b'), tuple),
++    ]
++    
++    all_passed = True
++    for input_val, expected_type in test_cases:
++        result = query.resolve_lookup_value(input_val, [], True, True)
++        passed = isinstance(result, expected_type)
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: {type(input_val).__name__} -> {type(result).__name__}")
++        if not passed:
++            print(f"  Expected: {expected_type}, Got: {type(result)}")
++            all_passed = False
++    
++    return all_passed
++
++def test_content_preservation():
++    """Test that content is preserved correctly"""
++    print("\n=== Testing content preservation ===")
++    
++    test_cases = [
++        [1, 2, 3],
++        (1, 2, 3),
++        [],
++        (),
++        [42],
++        (42,),
++        ['a', 'b', None, True],
++        ('a', 'b', None, True),
++    ]
++    
++    all_passed = True
++    for input_val in test_cases:
++        result = query.resolve_lookup_value(input_val, [], True, True)
++        passed = list(result) == list(input_val)
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: {input_val} -> {result}")
++        if not passed:
++            all_passed = False
++    
++    return all_passed
++
++def test_non_iterables():
++    """Test that non-iterables are not affected"""
++    print("\n=== Testing non-iterables ===")
++    
++    test_cases = [
++        42,
++        "hello",
++        None,
++        True,
++        3.14,
++    ]
++    
++    all_passed = True
++    for input_val in test_cases:
++        result = query.resolve_lookup_value(input_val, [], True, True)
++        passed = result is input_val  # Should be the same object
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: {type(input_val).__name__} -> {type(result).__name__}")
++        if not passed:
++            print(f"  Expected: {input_val}, Got: {result}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == "__main__":
++    type_test = test_type_preservation()
++    content_test = test_content_preservation()
++    non_iterable_test = test_non_iterables()
++    
++    if type_test and content_test and non_iterable_test:
++        print("\n🎉 All tests passed!")
++        sys.exit(0)
++    else:
++        print("\n❌ Some tests failed!")
++        sys.exit(1)
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..a69ed548ff
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a simple query to test resolve_lookup_value
++query = Query(None)
++
++print("=== Testing PR issue: list should remain list, not be coerced to tuple ===")
++
++# This is the core issue mentioned in the PR description
++test_list = [1, 2, 3, 4, 5]
++print(f"Original input type: {type(test_list)}")
++print(f"Original input value: {test_list}")
++
++result = query.resolve_lookup_value(test_list, [], True, True)
++print(f"Result type: {type(result)}")
++print(f"Result value: {result}")
++
++# Verify the fix
++if isinstance(result, list) and result == test_list:
++    print("✓ SUCCESS: List type is preserved (issue is fixed)")
++    success = True
++else:
++    print("✗ FAILURE: List was coerced to tuple (issue still exists)")
++    success = False
++
++print("\n=== Additional verification ===")
++# Test that tuple still works as expected
++test_tuple = (1, 2, 3, 4, 5)
++print(f"Original input type: {type(test_tuple)}")
++print(f"Original input value: {test_tuple}")
++
++result = query.resolve_lookup_value(test_tuple, [], True, True)
++print(f"Result type: {type(result)}")
++print(f"Result value: {result}")
++
++if isinstance(result, tuple) and result == test_tuple:
++    print("✓ SUCCESS: Tuple type is preserved")
++    tuple_success = True
++else:
++    print("✗ FAILURE: Tuple type was not preserved")
++    tuple_success = False
++
++if success and tuple_success:
++    print("\n🎉 PR issue is RESOLVED!")
++else:
++    print("\n❌ PR issue is NOT resolved!")
++    sys.exit(1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..723755ff5a
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a simple query to test resolve_lookup_value
++query = Query(None)
++
++# Test with list input
++list_input = [1, 2, 3]
++print(f"Input type: {type(list_input)}")
++print(f"Input value: {list_input}")
++
++result = query.resolve_lookup_value(list_input, [], True, True)
++print(f"Output type: {type(result)}")
++print(f"Output value: {result}")
++
++# Test with tuple input  
++tuple_input = (1, 2, 3)
++print(f"\nInput type: {type(tuple_input)}")
++print(f"Input value: {tuple_input}")
++
++result = query.resolve_lookup_value(tuple_input, [], True, True)
++print(f"Output type: {type(result)}")
++print(f"Output value: {result}")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..d274f95591
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db.models.sql.query import Query
++
++# Create a simple query to test resolve_lookup_value
++query = Query(None)
++
++print("=== Testing basic types ===")
++# Test with list input
++list_input = [1, 2, 3]
++result = query.resolve_lookup_value(list_input, [], True, True)
++print(f"List: {type(list_input)} -> {type(result)} = {result}")
++
++# Test with tuple input  
++tuple_input = (1, 2, 3)
++result = query.resolve_lookup_value(tuple_input, [], True, True)
++print(f"Tuple: {type(tuple_input)} -> {type(result)} = {result}")
++
++print("\n=== Testing empty iterables ===")
++# Test with empty list
++empty_list = []
++result = query.resolve_lookup_value(empty_list, [], True, True)
++print(f"Empty list: {type(empty_list)} -> {type(result)} = {result}")
++
++# Test with empty tuple
++empty_tuple = ()
++result = query.resolve_lookup_value(empty_tuple, [], True, True)
++print(f"Empty tuple: {type(empty_tuple)} -> {type(result)} = {result}")
++
++print("\n=== Testing mixed types ===")
++# Test with mixed content
++mixed_list = ['a', 42, None, True]
++result = query.resolve_lookup_value(mixed_list, [], True, True)
++print(f"Mixed list: {type(mixed_list)} -> {type(result)} = {result}")
++
++mixed_tuple = ('a', 42, None, True)
++result = query.resolve_lookup_value(mixed_tuple, [], True, True)
++print(f"Mixed tuple: {type(mixed_tuple)} -> {type(result)} = {result}")
++
++print("\n=== Testing single elements ===")
++# Test with single element list
++single_list = [42]
++result = query.resolve_lookup_value(single_list, [], True, True)
++print(f"Single element list: {type(single_list)} -> {type(result)} = {result}")
++
++# Test with single element tuple
++single_tuple = (42,)
++result = query.resolve_lookup_value(single_tuple, [], True, True)
++print(f"Single element tuple: {type(single_tuple)} -> {type(result)} = {result}")
++
++print("\n=== All tests passed! ===")

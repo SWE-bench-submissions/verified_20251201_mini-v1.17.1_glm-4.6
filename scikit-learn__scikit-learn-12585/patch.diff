@@ -1,0 +1,190 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..ff5670748
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,55 @@
++from sklearn.preprocessing import StandardScaler
++from sklearn.base import clone
++from sklearn.linear_model import LinearRegression, Ridge
++import numpy as np
++
++print("=== Test 1: Original issue - estimator class as parameter ===")
++try:
++    result = clone(StandardScaler(with_mean=StandardScaler))
++    print("SUCCESS: Clone worked!")
++    print(f"Result type: {type(result)}")
++    print(f"with_mean parameter: {result.with_mean}")
++    print(f"with_mean type: {type(result.with_mean)}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 2: Multiple estimator classes as parameters ===")
++try:
++    complex_estimator = StandardScaler(with_mean=StandardScaler, with_std=LinearRegression)
++    result = clone(complex_estimator)
++    print("SUCCESS: Clone worked!")
++    print(f"with_mean: {result.with_mean}")
++    print(f"with_std: {result.with_std}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 3: Nested estimator classes ===")
++try:
++    nested = StandardScaler(with_mean=StandardScaler(with_std=Ridge))
++    result = clone(nested)
++    print("SUCCESS: Clone worked!")
++    print(f"Nested with_mean: {result.with_mean}")
++    print(f"Nested with_std: {result.with_mean.with_std}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 4: Normal cloning (regression test) ===")
++try:
++    normal = StandardScaler(with_mean=True, with_std=False)
++    result = clone(normal)
++    print("SUCCESS: Normal clone worked!")
++    print(f"with_mean: {result.with_mean}")
++    print(f"with_std: {result.with_std}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\n=== Test 5: List of estimators with classes ===")
++try:
++    estimators = [StandardScaler(with_mean=StandardScaler), LinearRegression()]
++    result = clone(estimators)
++    print("SUCCESS: List clone worked!")
++    print(f"List type: {type(result)}")
++    print(f"First element: {result[0]}")
++    print(f"First element with_mean: {result[0].with_mean}")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..e7a34347b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,12 @@
++from sklearn.preprocessing import StandardScaler
++from sklearn.base import clone
++
++print("Testing clone with estimator class as parameter...")
++try:
++    result = clone(StandardScaler(with_mean=StandardScaler))
++    print("SUCCESS: Clone worked!")
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sklearn/base.py b/sklearn/base.py
+index 56ffb18bf..34998270c 100644
+--- a/sklearn/base.py
++++ b/sklearn/base.py
+@@ -48,7 +48,7 @@ def clone(estimator, safe=True):
+     # XXX: not handling dictionaries
+     if estimator_type in (list, tuple, set, frozenset):
+         return estimator_type([clone(e, safe=safe) for e in estimator])
+-    elif not hasattr(estimator, 'get_params'):
++    elif not hasattr(estimator, 'get_params') or isinstance(estimator, type):
+         if not safe:
+             return copy.deepcopy(estimator)
+         else:
+diff --git a/test_deepcopy.py b/test_deepcopy.py
+new file mode 100644
+index 000000000..21c15a720
+--- /dev/null
++++ b/test_deepcopy.py
+@@ -0,0 +1,20 @@
++from sklearn.preprocessing import StandardScaler
++from sklearn.base import clone
++import copy
++
++print("=== Testing deep copy behavior for estimator classes ===")
++
++# Test that the class is properly deep copied (should be the same class object)
++original = StandardScaler(with_mean=StandardScaler)
++cloned = clone(original)
++
++print(f"Original with_mean: {original.with_mean}")
++print(f"Cloned with_mean: {cloned.with_mean}")
++print(f"Are they the same object? {original.with_mean is cloned.with_mean}")
++print(f"Are they the same class? {original.with_mean is StandardScaler}")
++print(f"Are they equal? {original.with_mean == cloned.with_mean}")
++
++# Test with regular deepcopy for comparison
++deepcopied = copy.deepcopy(original)
++print(f"\nDeepcopied with_mean: {deepcopied.with_mean}")
++print(f"Are deepcopied and cloned the same? {deepcopied.with_mean is cloned.with_mean}")
+diff --git a/test_estimator_classes.py b/test_estimator_classes.py
+new file mode 100644
+index 000000000..df465f49c
+--- /dev/null
++++ b/test_estimator_classes.py
+@@ -0,0 +1,66 @@
++"""Test specifically for estimator classes as parameters in clone function.
++
++This test addresses the issue where clone fails when one or more instance 
++parameters are estimator types (i.e. not instances, but classes).
++"""
++import pytest
++from sklearn.preprocessing import StandardScaler
++from sklearn.base import clone
++from sklearn.linear_model import LinearRegression, Ridge
++
++
++def test_clone_with_estimator_class_parameter():
++    """Test that clone works when estimator class is used as parameter."""
++    # This is the exact reproduction case from the PR
++    scaler = StandardScaler(with_mean=StandardScaler)
++    cloned_scaler = clone(scaler)
++    
++    # Verify the clone worked correctly
++    assert isinstance(cloned_scaler, StandardScaler)
++    assert cloned_scaler.with_mean is StandardScaler
++    assert cloned_scaler.with_std is True  # default value
++    
++    # Verify it's a different instance
++    assert cloned_scaler is not scaler
++
++
++def test_clone_with_multiple_estimator_classes():
++    """Test clone with multiple estimator class parameters."""
++    estimator = StandardScaler(with_mean=StandardScaler, with_std=LinearRegression)
++    cloned = clone(estimator)
++    
++    assert cloned.with_mean is StandardScaler
++    assert cloned.with_std is LinearRegression
++
++
++def test_clone_with_nested_estimator_classes():
++    """Test clone with nested estimator classes."""
++    # Create an estimator with a parameter that contains an estimator class
++    nested = StandardScaler(with_mean=StandardScaler(with_std=Ridge))
++    cloned = clone(nested)
++    
++    # The nested class should be preserved
++    assert cloned.with_mean.with_std is Ridge
++
++
++def test_clone_list_with_estimator_classes():
++    """Test cloning a list containing estimators with class parameters."""
++    estimators = [
++        StandardScaler(with_mean=StandardScaler),
++        LinearRegression(),
++    ]
++    cloned = clone(estimators)
++    
++    assert isinstance(cloned, list)
++    assert len(cloned) == 2
++    assert isinstance(cloned[0], StandardScaler)
++    assert cloned[0].with_mean is StandardScaler
++    assert isinstance(cloned[1], LinearRegression)
++
++
++if __name__ == "__main__":
++    test_clone_with_estimator_class_parameter()
++    test_clone_with_multiple_estimator_classes() 
++    test_clone_with_nested_estimator_classes()
++    test_clone_list_with_estimator_classes()
++    print("All tests passed!")

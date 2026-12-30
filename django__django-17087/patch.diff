@@ -1,0 +1,385 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index d88cda6e20..06657ebaab 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -168,7 +168,7 @@ class FunctionTypeSerializer(BaseSerializer):
+         ):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {
++            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {
+                 "import %s" % module
+             }
+         # Further error checking
+diff --git a/test_django_migration.py b/test_django_migration.py
+new file mode 100644
+index 0000000000..a731fbfc4b
+--- /dev/null
++++ b/test_django_migration.py
+@@ -0,0 +1,52 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Mock the Django parts we need
++class MockModel:
++    class _meta:
++        app_label = 'appname'
++
++class MockChoices:
++    BASIC = ("BASIC", "Basic")
++    PROFESSIONAL = ("PROFESSIONAL", "Professional")
++    choices = [(BASIC, PROFESSIONAL)]
++    
++    @classmethod
++    def default(cls) -> list:
++        return [cls.BASIC]
++
++class Profile(MockModel):
++    class Capability(MockChoices):
++        pass
++
++# Test the serialization
++from django.db.migrations.writer import MigrationWriter
++
++# Simulate what happens in migration generation
++field_default = Profile.Capability.default
++serialized_default, imports = MigrationWriter.serialize(field_default)
++
++print("Serialized default:", serialized_default)
++print("Expected: appname.models.Profile.Capability.default")
++
++# For this test, we just want to see that the nested class path is correct
++expected_parts = ["Profile", "Capability", "default"]
++actual_parts = serialized_default.split('.')
++print("Contains all expected parts?", all(part in actual_parts for part in expected_parts))
++
++# Test with deeper nesting
++class Level1:
++    class Level2:
++        class Level3:
++            @classmethod
++            def deep_method(cls):
++                return "deep"
++
++method = Level1.Level2.Level3.deep_method
++result, imports = MigrationWriter.serialize(method)
++print("\nDeep nesting result:", result)
++print("Expected: __main__.Level1.Level2.Level3.deep_method")
++expected_deep_parts = ["Level1", "Level2", "Level3", "deep_method"]
++actual_deep_parts = result.split('.')
++print("Deep nesting correct?", all(part in actual_deep_parts for part in expected_deep_parts))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..4bf4765392
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,52 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db.migrations.writer import MigrationWriter
++
++# Test case 1: Regular (non-nested) class method should still work
++class RegularClass:
++    @classmethod
++    def regular_method(cls):
++        return "regular"
++
++method1 = RegularClass.regular_method
++result1, _ = MigrationWriter.serialize(method1)
++print("Regular class method:", result1)
++assert "RegularClass.regular_method" in result1
++
++# Test case 2: Multiple levels of nesting
++class Level1:
++    class Level2:
++        class Level3:
++            class Level4:
++                @classmethod
++                def deep_method(cls):
++                    return "deep"
++
++method2 = Level1.Level2.Level3.Level4.deep_method
++result2, _ = MigrationWriter.serialize(method2)
++print("Multi-level nested:", result2)
++assert "Level1.Level2.Level3.Level4.deep_method" in result2
++
++# Test case 3: Static method in nested class
++class Outer:
++    class Inner:
++        @staticmethod
++        def static_method():
++            return "static"
++
++method3 = Outer.Inner.static_method
++result3, _ = MigrationWriter.serialize(method3)
++print("Static method in nested class:", result3)
++assert "Outer.Inner.static_method" in result3
++
++# Test case 4: Regular function (should not be affected)
++def regular_function():
++    return "function"
++
++result4, _ = MigrationWriter.serialize(regular_function)
++print("Regular function:", result4)
++assert "regular_function" in result4
++
++print("\n✓ All edge cases passed!")
+diff --git a/test_full_migration.py b/test_full_migration.py
+new file mode 100644
+index 0000000000..9e4cdc49ea
+--- /dev/null
++++ b/test_full_migration.py
+@@ -0,0 +1,92 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Mock Django environment
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    USE_TZ=True,
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.db.migrations import Migration
++from django.db.migrations import operations
++
++# Create a mock ArrayField to avoid postgres dependency
++class MockArrayField(models.Field):
++    def __init__(self, base_field, **kwargs):
++        self.base_field = base_field
++        super().__init__(**kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        kwargs['base_field'] = self.base_field
++        if self.null is not None:
++            kwargs['null'] = self.null
++        if self.default is not models.NOT_PROVIDED:
++            kwargs['default'] = self.default
++        return name, path, args, kwargs
++
++# Create the model with nested class as described in the issue
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls) -> list[str]:
++            return [cls.BASIC]
++    
++    capabilities = MockArrayField(
++        models.CharField(choices=Capability.choices, max_length=30, blank=True),
++        null=True,
++        default=Capability.default
++    )
++
++    class Meta:
++        app_label = 'testapp'
++
++# Create a migration that adds the field
++field = Profile._meta.get_field('capabilities')
++add_field_operation = operations.AddField(
++    model_name='profile',
++    name='capabilities',
++    field=field
++)
++
++# Create a migration with this operation
++migration = Migration('test_migration', 'testapp')
++migration.operations.append(add_field_operation)
++
++# Write the migration
++writer = MigrationWriter(migration)
++migration_string = writer.as_string()
++
++print("Generated migration:")
++print(migration_string)
++
++# Check if the serialized default is correct - it should contain the full nested class path
++if '.Profile.Capability.default' in migration_string:
++    print("\n✓ SUCCESS: Correct nested class method reference found!")
++    print("The reference includes the full nested class path 'Profile.Capability.default'")
++elif '.Capability.default' in migration_string:
++    print("\n✗ FAILURE: Incorrect (non-nested) class method reference found!")
++    print("The reference only shows 'Capability.default' instead of 'Profile.Capability.default'")
++else:
++    print("\n? UNKNOWN: Could not find expected reference in migration")
+diff --git a/test_nested_class_method.py b/test_nested_class_method.py
+new file mode 100644
+index 0000000000..ed14f9a244
+--- /dev/null
++++ b/test_nested_class_method.py
+@@ -0,0 +1,52 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'appname',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++django.setup()
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.contrib.postgres.fields import ArrayField
++
++# Create the problematic model
++class Profile(models.Model):
++    class Capability(models.TextChoices):
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls) -> list[str]:
++            return [cls.BASIC]
++    
++    capabilities = ArrayField(
++        models.CharField(choices=Capability.choices, max_length=30, blank=True),
++        null=True,
++        default=Capability.default
++    )
++
++    class Meta:
++        app_label = 'appname'
++
++# Test serialization
++field = Profile._meta.get_field('capabilities')
++serialized_default, imports = MigrationWriter.serialize(field.default)
++print("Serialized default:", serialized_default)
++print("Expected: appname.models.Profile.Capability.default")
++print("Got expected result?", serialized_default == "appname.models.Profile.Capability.default")
+diff --git a/test_pr_fix_validation.py b/test_pr_fix_validation.py
+new file mode 100644
+index 0000000000..e53e666f4e
+--- /dev/null
++++ b/test_pr_fix_validation.py
+@@ -0,0 +1,62 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db.migrations.writer import MigrationWriter
++
++print("Testing the fix for nested class method serialization issue...")
++print("=" * 60)
++
++# Test the exact scenario from the PR description
++class Profile:
++    class Capability:
++        BASIC = ("BASIC", "Basic")
++        PROFESSIONAL = ("PROFESSIONAL", "Professional")
++        
++        @classmethod
++        def default(cls) -> list[str]:
++            return [cls.BASIC]
++
++# Serialize the nested class method
++method = Profile.Capability.default
++serialized, imports = MigrationWriter.serialize(method)
++
++print("Nested class method serialization result:")
++print(f"  {serialized}")
++print(f"  Imports: {imports}")
++
++# Check that it contains the full nested class path
++expected_parts = ["Profile", "Capability", "default"]
++actual_parts = serialized.split('.')
++
++print(f"\nValidation:")
++print(f"  Expected parts: {expected_parts}")
++print(f"  Actual parts: {actual_parts}")
++print(f"  All expected parts present: {all(part in actual_parts for part in expected_parts)}")
++
++# The key test: it should contain "Profile.Capability.default" not just "Capability.default"
++if "Profile.Capability.default" in serialized:
++    print("  ✓ PASS: Full nested class path is preserved")
++else:
++    print("  ✗ FAIL: Full nested class path is NOT preserved")
++    sys.exit(1)
++
++# Test that regular (non-nested) class methods still work
++class RegularClass:
++    @classmethod
++    def regular_method(cls):
++        return "regular"
++
++regular_method_serialized, _ = MigrationWriter.serialize(RegularClass.regular_method)
++print(f"\nRegular class method serialization:")
++print(f"  {regular_method_serialized}")
++
++if "RegularClass.regular_method" in regular_method_serialized:
++    print("  ✓ PASS: Regular class methods still work correctly")
++else:
++    print("  ✗ FAIL: Regular class methods are broken")
++    sys.exit(1)
++
++print("\n" + "=" * 60)
++print("✓ ALL TESTS PASSED - The fix is working correctly!")
++print("The migration generator will now create correct references for nested class methods.")
+diff --git a/test_serializer_only.py b/test_serializer_only.py
+new file mode 100644
+index 0000000000..31ea40b983
+--- /dev/null
++++ b/test_serializer_only.py
+@@ -0,0 +1,26 @@
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db.migrations.serializer import FunctionTypeSerializer
++
++class OuterClass:
++    class InnerClass:
++        @classmethod
++        def test_method(cls):
++            return "test"
++
++# Test the current behavior
++method = OuterClass.InnerClass.test_method
++serializer = FunctionTypeSerializer(method)
++result, imports = serializer.serialize()
++
++print("Current serialization result:", result)
++print("Expected result: __main__.OuterClass.InnerClass.test_method")
++print("Correct?", result == "__main__.OuterClass.InnerClass.test_method")
++
++# Check what __name__ and __qualname__ give us
++print("\nDebug info:")
++print("method.__self__.__name__:", method.__self__.__name__)
++print("method.__self__.__qualname__:", method.__self__.__qualname__)
++print("method.__name__:", method.__name__)
